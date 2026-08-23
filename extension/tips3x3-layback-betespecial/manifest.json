@@ -1,0 +1,89 @@
+{
+  "manifest_version": 3,
+  "name": "Tips3x3 LayBack — BetEspecial",
+  "version": "2.0.0",
+  "description": "Tips3x3 LayBack.",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "scripting",
+    "cookies",
+    "tabs",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://betespecial.bet.br/*",
+    "https://www.betespecial.bet.br/*",
+    "https://mexchange.betespecial.bet.br/*",
+    "https://mexchange-api.betespecial.bet.br/*",
+    "https://tips3x3.com/*",
+    "https://www.tips3x3.com/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "action": {
+    "default_title": "Tips3x3 LayBack — BetEspecial",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://betespecial.bet.br/*",
+        "https://www.betespecial.bet.br/*",
+        "https://mexchange.betespecial.bet.br/*"
+      ],
+      "js": [
+        "content/brand-config.js",
+        "content/trade-math.js",
+        "content/hud-ui.js",
+        "content/bolsa.js",
+        "content/hud-controller.js"
+      ],
+      "css": [
+        "content/inject.css"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "https://tips3x3.com/*",
+        "https://www.tips3x3.com/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "content/tips3x3-bridge.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/betbra-logo.svg",
+        "icons/betespecial-logo.svg"
+      ],
+      "matches": [
+        "https://betespecial.bet.br/*",
+        "https://www.betespecial.bet.br/*",
+        "https://mexchange.betespecial.bet.br/*"
+      ]
+    }
+  ]
+}

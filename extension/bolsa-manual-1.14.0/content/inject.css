@@ -1,0 +1,33 @@
+/* Floating panel + speed modes — Bolsa Manual */
+html.bm-fast *,
+html.bm-fast *::before,
+html.bm-fast *::after {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0ms !important;
+  transition-duration: 0.01ms !important;
+  transition-delay: 0ms !important;
+  scroll-behavior: auto !important;
+}
+
+html.bm-active [class*="skeleton"],
+html.bm-active [class*="Skeleton"] {
+  opacity: 0.15 !important;
+}
+
+#ba-root-host,
+#bm-root-host {
+  all: initial;
+  position: fixed !important;
+  z-index: 2147483646 !important;
+  top: 80px;
+  right: 16px;
+  width: 320px;
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  pointer-events: auto !important;
+  display: block !important;
+}
+
+#ba-root-host.bm-collapsed,
+#bm-root-host.bm-collapsed {
+  width: auto;
+}

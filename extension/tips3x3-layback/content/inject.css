@@ -1,0 +1,11 @@
+#ba-root-host,
+#bm-root-host {
+  position: fixed !important;
+  top: 72px !important;
+  right: 12px !important;
+  width: auto !important;
+  max-width: calc(100vw - 16px) !important;
+  z-index: 2147483646 !important;
+  display: block;
+  pointer-events: auto !important;
+}
