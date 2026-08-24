@@ -1,0 +1,23 @@
+self.SUREBET_MATCHBOOK_CONFIG = Object.freeze({
+  venue: "matchbook",
+  product: "surebet-matchbook",
+  label: "Matchbook",
+  appName: "Surebet Matchbook",
+  site: "https://matchbook.bet.br",
+  web: "https://mexchange.matchbook.bet.br",
+  api: "https://mexchange-api.matchbook.bet.br/api",
+  panel: "https://tips3x3.com",
+  scanIntervalMs: 5_000,
+  catalogRefreshIntervalMs: 30_000,
+  inplayRefreshIntervalMs: 12_000,
+  hotScanMinIntervalMs: 100,
+  hotScanMaxIntervalMs: 250,
+  hotQueueMaxEvents: 18,
+  fastQueueFairnessSlots: 2,
+  initialBookBatchSize: 6,
+  initialScanIntervalMs: 1_000,
+  slowBookBatchSize: 6,
+  mediumLiquidityScanIntervalMs: 2_000,
+  slowLiquidityScanIntervalMs: 12_000,
+  nearSurebetGapPct: 1
+});

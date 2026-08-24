@@ -1,0 +1,62 @@
+{
+  "manifest_version": 3,
+  "name": "Lucro Certo BetBra",
+  "version": "1.7.72",
+  "description": "Lucro Certo BetBra: placares impossíveis confirmados por BetBra e FotMob antes do Lay.",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "cookies",
+    "alarms",
+    "notifications",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://tips3x3.com/*",
+    "https://www.tips3x3.com/*",
+    "https://betbra.bet.br/*",
+    "https://www.betbra.bet.br/*",
+    "https://mexchange.betbra.bet.br/*",
+    "https://mexchange-api.betbra.bet.br/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://betbra.bet.br/*",
+        "https://www.betbra.bet.br/*",
+        "https://mexchange.betbra.bet.br/*"
+      ],
+      "js": ["content/panel.js"],
+      "css": ["content/inject.css"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_title": "Lucro Certo BetBra",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["icons/icon48.png"],
+      "matches": [
+        "https://betbra.bet.br/*",
+        "https://www.betbra.bet.br/*",
+        "https://mexchange.betbra.bet.br/*"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Prévia Live Pulse</title>
+  <link rel="stylesheet" href="../content/inject.css">
+  <style>
+    *{box-sizing:border-box}body{min-height:100vh;margin:0;overflow:hidden;background:
+      linear-gradient(180deg,#f8c313 0 76px,transparent 76px),
+      radial-gradient(circle at 73% 20%,rgba(139,108,255,.14),transparent 30%),
+      radial-gradient(circle at 35% 80%,rgba(0,229,255,.06),transparent 31%),
+      repeating-linear-gradient(0deg,rgba(141,120,255,.035) 0 1px,transparent 1px 52px),
+      repeating-linear-gradient(90deg,rgba(141,120,255,.03) 0 1px,transparent 1px 74px),#05051a;
+      color:#fff;font-family:system-ui,sans-serif}.site-brand{position:fixed;top:22px;left:32px;color:#061124;
+      font-weight:900;font-size:23px;letter-spacing:-.04em}.site-brand span{color:#008b47}.live-grid{position:fixed;
+      inset:112px 430px 36px 34px;display:grid;grid-template-columns:repeat(3,1fr);gap:12px;opacity:.38}
+    .live-grid div{border:1px solid #33275f;border-radius:13px;background:linear-gradient(145deg,#100d30,#090820)}
+  </style>
+</head>
+<body>
+  <div class="site-brand"><span>bet</span>bra · LIVE EXCHANGE</div>
+  <div class="live-grid"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div>
+  <script>
+    const previewState={
+      ok:true,
+      settings:{enabled:true,live:true,liveBankPct:100,commission:2.8,minRoi:.1},
+      control:{available:true,mode:"active",reason:"Novas entradas e proteção autorizadas."},
+      status:{scanning:true,message:"Monitorando mercados Match Odds ao vivo",events:61,pages:1,markets:48,pending:1,
+        durationMs:786,balance:1354.03,lastScanAt:Date.now(),lastRejection:"Oscilação rápida detectada entre os dois snapshots"},
+      sessionResult:{total:12.67,confirmedCount:9},
+      entries:[
+        {id:"one",eventName:"Deportivo Cali vs Atlético Nacional",minute:37,status:"3 backs casados",matchedCount:3,
+          totalStake:318.42,netProfit:1.06,submittedAt:Date.now()-95000,legs:[
+            {name:"Deportivo Cali",odds:2.34,stake:136.08,matched:true},{name:"Empate",odds:3.25,stake:97.95,matched:true},{name:"Atlético Nacional",odds:3.77,stake:84.39,matched:true}]},
+        {id:"two",eventName:"Palmeiras vs Independiente",minute:52,status:"2/3 casadas · proteção em andamento",matchedCount:2,
+          totalStake:241.73,netProfit:.64,submittedAt:Date.now()-280000,legs:[
+            {name:"Palmeiras",odds:1.88,stake:128.58,matched:true},{name:"Empate",odds:4.6,stake:52.55,matched:true},
+            {name:"Independiente",odds:4.01,stake:60.60,matched:false,matchedStake:18.2,remainingStake:42.4}]},
+        {id:"three",eventName:"Alianza Lima vs Sporting Cristal",minute:59,status:"proteção concluída",matchedCount:3,
+          totalStake:89.16,netProfit:-1.48,submittedAt:Date.now()-520000,legs:[
+            {name:"Alianza Lima",odds:2.1,stake:42.52,matched:true},{name:"Empate",odds:3.4,stake:26.26,matched:true},{name:"Sporting Cristal",odds:4.25,stake:20.38,matched:true}]}
+      ]
+    };
+    window.chrome={runtime:{lastError:null,getURL(path){return new URL(`../${path}`,location.href).href},
+      sendMessage(_message,callback){if(callback)setTimeout(()=>callback(previewState),0)},
+      connect(){return{postMessage(){},onDisconnect:{addListener(){}}}},onMessage:{addListener(){}}}};
+  </script>
+  <script src="../content/panel.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+#surebet-matchbook-root-host {
+  position: fixed !important;
+  top: 76px !important;
+  right: 18px !important;
+  z-index: 2147483647 !important;
+  display: block;
+  pointer-events: auto !important;
+}

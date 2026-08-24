@@ -1,0 +1,21 @@
+self.SUREBET_BETESPECIAL_MIXED_CONFIG = Object.freeze({
+  venue: "betespecial-mixed",
+  product: "surebet-betespecial-mixed",
+  label: "BetEspecial",
+  appName: "Surebet BetEspecial Mista",
+  site: "https://betespecial.bet.br",
+  web: "https://mexchange.betespecial.bet.br",
+  api: "https://mexchange-api.betespecial.bet.br/api",
+  panel: "https://tips3x3.com",
+  control: "https://tips3x3.com/api/ext/control",
+  scanIntervalMs: 2_000,
+  catalogRefreshIntervalMs: 30_000,
+  inplayRefreshIntervalMs: 1_000,
+  hotScanMinIntervalMs: 100,
+  hotScanMaxIntervalMs: 250,
+  hotQueueMaxEvents: 18,
+  correctionIntervalMs: 750,
+  preliveOpenLeadMinutes: 20,
+  preliveCloseLeadMinutes: 5,
+  preliveForceLeadMinutes: 4
+});
