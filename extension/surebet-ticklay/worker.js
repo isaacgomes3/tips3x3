@@ -22,6 +22,13 @@ const HOT_SCAN_MIN_INTERVAL_MS = 100;
 const HOT_SCAN_MAX_INTERVAL_MS = 250;
 const HOT_QUEUE_MAX_EVENTS = 18;
 const HOT_BOOK_CONCURRENCY = 6;
+const RATE_LIMIT_BOOK_CONCURRENCY = 2;
+const RATE_LIMIT_MIN_DELAY_MS = 2_000;
+const GET_JSON_ATTEMPTS = 2;
+const GET_JSON_429_ATTEMPTS = 3;
+const GET_JSON_RETRY_MS = 250;
+const GET_JSON_429_BACKOFF_MS = 1_000;
+const GET_JSON_429_MAX_WAIT_MS = 30_000;
 const INITIAL_BOOK_BATCH_SIZE = 6;
 const INITIAL_SCAN_INTERVAL_MS = 1_000;
 const SLOW_BOOK_BATCH_SIZE = 6;
@@ -91,6 +98,8 @@ let pendingBatchHint = false;
 let correctionBootstrapped = false;
 let correctionWakeRequested = false;
 let executionFrameCache = null;
+let ticklayRateLimitActive = false;
+let ticklayRateLimitUntil = 0;
 
 function installSurebetWorker(config) {
   const alarmName = `surebet-${config.venue}-fallback`;
@@ -1631,6 +1640,79 @@ function transientBookReadError(error) {
   return status === 0 || status === 408 || status === 425 || status === 429 || status >= 500;
 }
 
+function parseRetryAfterMs(value, nowMs = Date.now()) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return 0;
+  if (/^\d+(\.\d+)?$/.test(raw)) return Math.max(0, Math.round(Number(raw) * 1_000));
+  const at = Date.parse(raw);
+  if (!Number.isFinite(at)) return 0;
+  return Math.max(0, at - Number(nowMs));
+}
+
+function retryWaitMsForError(error, attempt = 0, nowMs = Date.now()) {
+  if (Number(error?.status) !== 429) return GET_JSON_RETRY_MS;
+  const hinted = Number(error?.retryAfterMs) > 0
+    ? Number(error.retryAfterMs)
+    : parseRetryAfterMs(error?.retryAfter, nowMs);
+  const backoff = GET_JSON_429_BACKOFF_MS * (2 ** Math.max(0, Number(attempt) || 0));
+  return Math.min(GET_JSON_429_MAX_WAIT_MS, Math.max(hinted, backoff));
+}
+
+function resetTicklayRateLimit() {
+  ticklayRateLimitActive = false;
+  ticklayRateLimitUntil = 0;
+}
+
+function noteTicklayRateLimit(error, nowMs = Date.now()) {
+  if (Number(error?.status) !== 429) return;
+  const waitMs = retryWaitMsForError(error, 0, nowMs);
+  ticklayRateLimitActive = true;
+  ticklayRateLimitUntil = Math.max(ticklayRateLimitUntil, Number(nowMs) + waitMs);
+}
+
+function ticklayRateLimitActiveNow(nowMs = Date.now()) {
+  if (!ticklayRateLimitActive) return false;
+  if (Number(nowMs) >= ticklayRateLimitUntil) {
+    ticklayRateLimitActive = false;
+    ticklayRateLimitUntil = 0;
+    return false;
+  }
+  return true;
+}
+
+function noteCycleRateLimit(http429Count, nowMs = Date.now()) {
+  if (Number(http429Count) > 0) {
+    ticklayRateLimitActive = true;
+    ticklayRateLimitUntil = Math.max(ticklayRateLimitUntil, Number(nowMs) + RATE_LIMIT_MIN_DELAY_MS);
+    return true;
+  }
+  return ticklayRateLimitActiveNow(nowMs);
+}
+
+function currentBookConcurrency(nowMs = Date.now()) {
+  return ticklayRateLimitActiveNow(nowMs) ? RATE_LIMIT_BOOK_CONCURRENCY : HOT_BOOK_CONCURRENCY;
+}
+
+function rateLimitedScanDelay(baseDelayMs, nowMs = Date.now()) {
+  const base = Math.max(0, Number(baseDelayMs) || 0);
+  if (!ticklayRateLimitActiveNow(nowMs)) return base;
+  return Math.max(base, RATE_LIMIT_MIN_DELAY_MS, ticklayRateLimitUntil - Number(nowMs));
+}
+
+function summarizeBookReads(bookReads) {
+  let booksFailed = 0;
+  let http429 = 0;
+  for (const item of bookReads || []) {
+    if (!item?.quote) booksFailed += 1;
+    if (/\bHTTP 429\b/.test(String(item?.readError || ""))) http429 += 1;
+  }
+  return { booksFailed, http429 };
+}
+
+function successScanLastError(http429) {
+  return Number(http429) > 0 ? `Ticklay HTTP 429 em ${Number(http429)} leitura(s)` : "";
+}
+
 async function readSelectedBooks(
   config,
   token,
@@ -1641,7 +1723,10 @@ async function readSelectedBooks(
   if (!selected.length) return [];
   const readFreshMarketQuote = dependencies.getFreshMarketQuote || getFreshMarketQuote;
   const readNow = dependencies.now || Date.now;
-  return mapConcurrent(selected, HOT_BOOK_CONCURRENCY, async (item) => {
+  const concurrency = Number(dependencies.concurrency) > 0
+    ? Number(dependencies.concurrency)
+    : currentBookConcurrency();
+  return mapConcurrent(selected, concurrency, async (item) => {
     const eventId = textId(item.event?.id);
     const priceDepth = ENTRY_DISCOVERY_PRICE_DEPTH;
     let fresh = null;
@@ -2260,12 +2345,14 @@ async function scan(config, trigger) {
       Date.now()
     );
     const pendingAfterCycle = (await chrome.storage.local.get({ surebetBatches: {} })).surebetBatches;
+    const readStats = summarizeBookReads(bookReads);
+    noteCycleRateLimit(readStats.http429);
     const message = settings.enabled
       ? `${config.label} ativa · fila e confirmação somente L1`
       : "Auto desligado · monitoramento sem notificações";
     await setStatus({
       message,
-      lastError: "",
+      lastError: successScanLastError(readStats.http429),
       lastRejection,
       lastScanAt: Date.now(),
       trigger,
@@ -2278,6 +2365,8 @@ async function scan(config, trigger) {
       coldEventsRead: queuePlan.initialItems.length + queuePlan.mediumItems.length + queuePlan.slowItems.length,
       preliveEvents: known.eligible.length,
       booksRead: bookReads.length,
+      booksFailed: readStats.booksFailed,
+      http429: readStats.http429,
       liquidityFastEvents: queueAfterRead.fastCount,
       liquidityFastRead: queuePlan.fastItems.length,
       liquidityMediumEvents: queueAfterRead.mediumCount,
@@ -2295,12 +2384,12 @@ async function scan(config, trigger) {
       balanceReadAt: observedBalance >= 0 ? Date.now() : 0,
       scanning: false
     });
-    nextContinuousDelayMs = nextLiquidityQueueDelay(
+    nextContinuousDelayMs = rateLimitedScanDelay(nextLiquidityQueueDelay(
       known.eligible,
       config,
       liquidityQueueState,
       Date.now()
-    );
+    ));
     cycleSucceeded = true;
     return { events: catalog.events.length, markets, opportunities: opportunities.length, placedCount };
   } catch (error) {
@@ -2618,7 +2707,13 @@ async function executePageRequestInFrame(frame, url, method, rawBody = "", dispa
         const text = await response.text();
         let body = null;
         try { body = text ? JSON.parse(text) : {}; } catch { body = { raw: text.slice(0, 500) }; }
-        return { reached: true, ok: response.ok, status: response.status, body };
+        return {
+          reached: true,
+          ok: response.ok,
+          status: response.status,
+          body,
+          retryAfter: response.headers?.get?.("Retry-After") || ""
+        };
       } catch (error) {
         return { reached: false, error: String(error?.message || error) };
       } finally {
@@ -2686,11 +2781,14 @@ async function pageRequest(url, options = {}) {
         }
       }
       if (!result.ok) {
-        throw new ApiError(
+        const httpError = new ApiError(
           apiError(result.body, result.status),
           result.status,
           isMutation ? mutationHttpFailureIsDefinite(result.status) : true
         );
+        httpError.retryAfter = result.retryAfter || "";
+        httpError.retryAfterMs = parseRetryAfterMs(result.retryAfter);
+        throw httpError;
       }
       return { status: result.status, body: result.body };
     } catch (error) {
@@ -2915,18 +3013,22 @@ function endpointUrl(config, pathOrUrl) {
   return `${config.api}${path}`;
 }
 
-async function getJson(config, token, pathOrUrl) {
+async function getJson(config, token, pathOrUrl, dependencies = {}) {
   const url = endpointUrl(config, pathOrUrl);
   const officialMatchbookApi = Boolean(config.ticklay);
+  const requestPage = dependencies.pageRequest || ((requestUrl) => pageRequest(requestUrl));
+  const requestDirect = dependencies.directRequest || ((requestUrl, requestToken) => directRequest(requestUrl, requestToken));
+  const wait = dependencies.delay || delay;
+  const now = dependencies.now || Date.now;
   let lastError = null;
 
   const tryDirect = async () => {
-    const body = normalizeTicklayBody(pathOrUrl, (await directRequest(url, token)).body);
+    const body = normalizeTicklayBody(pathOrUrl, (await requestDirect(url, token)).body);
     preferredJsonChannel = "direct";
     return body;
   };
   const tryPage = async () => {
-    const body = normalizeTicklayBody(pathOrUrl, (await pageRequest(url)).body);
+    const body = normalizeTicklayBody(pathOrUrl, (await requestPage(url)).body);
     preferredJsonChannel = "page";
     return body;
   };
@@ -2955,12 +3057,17 @@ async function getJson(config, token, pathOrUrl) {
     }
   };
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  let attempts = GET_JSON_ATTEMPTS;
+  for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       return await runPreferred();
     } catch (error) {
       lastError = error;
-      if (attempt === 0) await delay(250);
+      if (Number(error?.status) === 429) {
+        noteTicklayRateLimit(error, now());
+        attempts = GET_JSON_429_ATTEMPTS;
+      }
+      if (attempt + 1 < attempts) await wait(retryWaitMsForError(error, attempt, now()));
     }
   }
   if (lastError && pathOrUrl) {
@@ -7878,6 +7985,17 @@ self.__SUREBET_TICKLAY_TEST__ = Object.freeze({
   planLiquidityQueueReads,
   nextLiquidityQueueDelay,
   transientBookReadError,
+  parseRetryAfterMs,
+  retryWaitMsForError,
+  resetTicklayRateLimit,
+  noteTicklayRateLimit,
+  ticklayRateLimitActiveNow,
+  noteCycleRateLimit,
+  currentBookConcurrency,
+  rateLimitedScanDelay,
+  summarizeBookReads,
+  successScanLastError,
+  getJson,
   readSelectedBooks,
   opportunityKey,
   opportunityStateKey,

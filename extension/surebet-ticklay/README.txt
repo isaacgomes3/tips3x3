@@ -1,4 +1,4 @@
-SUREBET TICKLAY — EXTENSÃO v2.0.14
+SUREBET TICKLAY — EXTENSÃO v2.0.15
 
 Adaptação para https://ticklay.com. Usa as rotas same-origin
 https://ticklay.com/api/ticklay, com cookies da sessão mantidos pelo próprio
@@ -95,6 +95,11 @@ Descoberta e fila de leitura:
 - mercados executáveis ainda distantes ficam na fila média de dois segundos;
 - mercados com uma perna rasa ficam na fila lenta de 12 segundos;
 - erros transitórios voltam em dois segundos;
+- HTTP 429 espera o Retry-After quando a exchange informa, senão usa backoff;
+- enquanto houver 429, a leitura cai para 2 books simultâneos e o ciclo espera
+  pelo menos 2 segundos; o ritmo normal volta quando o 429 para;
+- o painel mostra books falhos e http429 do ciclo, e o sucesso não apaga esse
+  diagnóstico;
 - vagas de justiça impedem que mercados novos ou lentos fiquem sem leitura.
 
 Dimensionamento da entrada:

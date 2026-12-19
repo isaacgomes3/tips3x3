@@ -112,7 +112,7 @@ test("manifesto identifica a extensão separada Surebet Ticklay", () => {
 
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.name, "Surebet Ticklay");
-  assert.equal(manifest.version, "2.0.14");
+  assert.equal(manifest.version, "2.0.15");
   assert.equal(manifest.action.default_title, "Surebet Ticklay");
   assert.equal(manifest.description, "Surebet Ticklay para Match Odds pré-live.");
   assert.doesNotMatch(manifest.description, /ROI|\d+% da L1/);
@@ -1218,7 +1218,7 @@ test("aviso responsável só confirma a assinatura exata da Matchbook", () => {
 
 test("leitura same-origin do Ticklay normaliza mercados-objeto e horário ISO sem fuso", () => {
   const workerSource = source("worker.js");
-  assert.match(workerSource, /normalizeTicklayBody\(pathOrUrl, \(await pageRequest\(url\)\)\.body\)/);
+  assert.match(workerSource, /normalizeTicklayBody\(pathOrUrl, \(await requestPage\(url\)\)\.body\)/);
   assert.match(workerSource, /marketsLimit:\s*"10"/);
 
   const start = "2026-12-18T14:30:00";
