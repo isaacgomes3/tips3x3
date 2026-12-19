@@ -521,9 +521,10 @@ function batchSequenceFloor(state, batch) {
   return Math.max(highest, ids.size);
 }
 
-function entryRequiresFinalBookReread(sequence) {
-  const numeric = Number(sequence);
-  return !(Number.isInteger(numeric) && numeric === 1);
+function entryRequiresFinalBookReread(_sequence) {
+  // Toda entrada, inclusive a primeira, confirma o mercado com uma nova
+  // leitura na API pública imediatamente antes do POST.
+  return true;
 }
 
 async function readNextBatchSequence(batch) {
@@ -2118,10 +2119,10 @@ async function scan(config, trigger) {
 
       let placed;
       try {
-        // A primeira entrada usa a leitura fresca empregada no cálculo. Apenas
-        // entradas seguintes do mesmo mercado fazem um segundo GET imediatamente
-        // antes do POST. Esse GET não ocupa a fila de mutações, portanto a
-        // proteção de lotes expostos continua livre enquanto ele aguarda a rede.
+        // Toda entrada confirma o mercado com uma nova leitura na API pública
+        // imediatamente antes do POST. Esse GET não ocupa a fila de mutações,
+        // portanto a proteção de lotes expostos continua livre enquanto ele
+        // aguarda a rede. Cotação e liquidez não são relidas no site.
         const requiresFinalBookReread = entryRequiresFinalBookReread(batch.batchSequence);
         const dispatchBook = requiresFinalBookReread
           ? await readFinalEntryBookOnce(
@@ -2367,6 +2368,7 @@ async function scan(config, trigger) {
       booksRead: bookReads.length,
       booksFailed: readStats.booksFailed,
       http429: readStats.http429,
+      quoteSource: "exchange-api",
       liquidityFastEvents: queueAfterRead.fastCount,
       liquidityFastRead: queuePlan.fastItems.length,
       liquidityMediumEvents: queueAfterRead.mediumCount,
@@ -2633,7 +2635,8 @@ async function directRequest(url, token, options = {}) {
     const text = await response.text();
     let body = null;
     try { body = text ? JSON.parse(text) : {}; } catch { body = { raw: text.slice(0, 500) }; }
-    if (response.status === 401 && self.SUREBET_TICKLAY_CONFIG && !options._authRetried) {
+    const publicExchangeRead = /(?:^|\.)exchange-api\.ticklay\.com\b/i.test(url);
+    if (response.status === 401 && self.SUREBET_TICKLAY_CONFIG && !options._authRetried && !publicExchangeRead) {
       try {
         const refresh = await fetch("https://ticklay.com/api/ticklay/auth/refresh", {
           method: "POST",
@@ -2647,11 +2650,14 @@ async function directRequest(url, token, options = {}) {
       }
     }
     if (!response.ok) {
-      throw new ApiError(
+      const httpError = new ApiError(
         apiError(body, response.status),
         response.status,
         /^(GET|HEAD)$/i.test(method) ? true : mutationHttpFailureIsDefinite(response.status)
       );
+      httpError.retryAfter = response.headers?.get?.("Retry-After") || "";
+      httpError.retryAfterMs = parseRetryAfterMs(httpError.retryAfter);
+      throw httpError;
     }
     return { status: response.status, body };
   } catch (error) {
@@ -3003,9 +3009,33 @@ async function releaseSharedMatchbookOrderLock(lock) {
   }).catch(() => undefined);
 }
 
+function isTicklayMarketRead(pathOrUrl) {
+  const value = String(pathOrUrl || "");
+  if (/\/offers(?:\/|\?|$)/i.test(value)) return false;
+  return /(?:^|\/)events(?:\?|\/|$)/i.test(value);
+}
+
+function ticklayExchangeApiBase(config) {
+  return String(config?.exchangeApi || "https://exchange-api.ticklay.com/api").replace(/\/$/, "");
+}
+
 function endpointUrl(config, pathOrUrl) {
+  const raw = String(pathOrUrl || "");
+  if (config.ticklay && isTicklayMarketRead(raw)) {
+    const base = ticklayExchangeApiBase(config);
+    if (/^https?:/i.test(raw)) {
+      try {
+        const parsed = new URL(raw);
+        const marketPath = parsed.pathname.replace(/^\/api(?:\/ticklay)?/i, "") || "/";
+        return `${base}${marketPath.startsWith("/") ? marketPath : `/${marketPath}`}${parsed.search}`;
+      } catch {
+        return raw;
+      }
+    }
+    return `${base}${raw.startsWith("/") ? raw : `/${raw}`}`;
+  }
   if (/^https?:/i.test(pathOrUrl)) return pathOrUrl;
-  const path = String(pathOrUrl || "");
+  const path = raw;
   if (config.ticklay) return `${config.api}${path.startsWith("/") ? path : `/${path}`}`;
   const offersApi = config.offersApi || `${config.api}/v2`;
   if (/^\/offers(?:\/|\?|$)/i.test(path)) return `${offersApi}${path}`;
@@ -3016,6 +3046,7 @@ function endpointUrl(config, pathOrUrl) {
 async function getJson(config, token, pathOrUrl, dependencies = {}) {
   const url = endpointUrl(config, pathOrUrl);
   const officialMatchbookApi = Boolean(config.ticklay);
+  const marketRead = officialMatchbookApi && isTicklayMarketRead(pathOrUrl);
   const requestPage = dependencies.pageRequest || ((requestUrl) => pageRequest(requestUrl));
   const requestDirect = dependencies.directRequest || ((requestUrl, requestToken) => directRequest(requestUrl, requestToken));
   const wait = dependencies.delay || delay;
@@ -3034,11 +3065,15 @@ async function getJson(config, token, pathOrUrl, dependencies = {}) {
   };
   const runPreferred = async () => {
     if (officialMatchbookApi) {
-      // O Ticklay marca os endpoints de eventos, books e saldo como
-      // `page_only`: a chamada precisa sair do contexto da página autenticada,
-      // não do service worker. O caminho direto retorna HTTP 403 mesmo com a
-      // sessão válida e mascara a falha real do frame; portanto, não é usado
-      // como fallback nesta variante.
+      // Catálogo, cotação e liquidez saem só da API pública. Sem fallback
+      // para ticklay.com/api/ticklay/events nem para o DOM da aba.
+      if (marketRead) {
+        if (!/exchange-api\.ticklay\.com/i.test(url)) {
+          throw new ApiError("Leitura de mercado Ticklay recusada fora da API pública", 0, true);
+        }
+        return tryDirect();
+      }
+      // Conta, saldo e ofertas autenticadas continuam no contexto da página.
       return tryPage();
     }
     if (preferredJsonChannel === "page") {
@@ -3708,7 +3743,9 @@ async function getFreshMarketQuote(
   priceDepth = ENTRY_CONFIRMATION_PRICE_DEPTH
 ) {
   if (!eventId) return null;
-  let quote = seedEvent ? extractMarketQuote(seedEvent, kind, allowPartial) : null;
+  // No Ticklay o seed do catálogo não substitui a leitura do mercado: a
+  // cotação e a liquidez vêm sempre de uma nova chamada à API pública.
+  let quote = seedEvent && !config.ticklay ? extractMarketQuote(seedEvent, kind, allowPartial) : null;
   if (quote) return { event: seedEvent, quote };
 
   const marketParam = marketIdHint
@@ -7996,6 +8033,8 @@ self.__SUREBET_TICKLAY_TEST__ = Object.freeze({
   summarizeBookReads,
   successScanLastError,
   getJson,
+  endpointUrl,
+  isTicklayMarketRead,
   readSelectedBooks,
   opportunityKey,
   opportunityStateKey,

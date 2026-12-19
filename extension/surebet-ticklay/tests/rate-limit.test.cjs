@@ -11,7 +11,8 @@ require(path.join(root, "worker.js"));
 const worker = global.__SUREBET_TICKLAY_TEST__;
 const ticklayConfig = {
   ticklay: true,
-  api: "https://ticklay.com/api/ticklay"
+  api: "https://ticklay.com/api/ticklay",
+  exchangeApi: "https://exchange-api.ticklay.com/api"
 };
 
 function source(relativePath) {
@@ -49,7 +50,11 @@ test("getJson repete 429, respeita Retry-After e só então devolve o book", asy
   let calls = 0;
   const body = await worker.getJson(ticklayConfig, "", "/events/evt-1?priceDepth=1&marketIds=m1", {
     pageRequest: async () => {
+      throw new Error("cotação Ticklay não pode sair pela aba");
+    },
+    directRequest: async (url) => {
       calls += 1;
+      assert.match(url, /^https:\/\/exchange-api\.ticklay\.com\/api\/events\/evt-1/);
       if (calls === 1) throw httpError(429, 1_500, "1.5");
       return { status: 200, body: { id: "evt-1", markets: [] } };
     },
@@ -71,7 +76,11 @@ test("getJson usa backoff quando o 429 não traz Retry-After", async () => {
   await assert.rejects(
     () => worker.getJson(ticklayConfig, "", "/events/evt-2?priceDepth=1&marketIds=m2", {
       pageRequest: async () => {
+        throw new Error("cotação Ticklay não pode sair pela aba");
+      },
+      directRequest: async (url) => {
         calls += 1;
+        assert.match(url, /^https:\/\/exchange-api\.ticklay\.com\/api\/events\/evt-2/);
         throw httpError(429);
       },
       delay: async (ms) => { waits.push(ms); },
@@ -92,7 +101,11 @@ test("erro que não é 429 continua com uma única repetição curta", async () 
   await assert.rejects(
     () => worker.getJson(ticklayConfig, "", "/events/evt-3", {
       pageRequest: async () => {
+        throw new Error("cotação Ticklay não pode sair pela aba");
+      },
+      directRequest: async (url) => {
         calls += 1;
+        assert.match(url, /^https:\/\/exchange-api\.ticklay\.com\/api\/events\/evt-3/);
         throw httpError(503);
       },
       delay: async (ms) => { waits.push(ms); }
@@ -170,7 +183,38 @@ test("status do ciclo conta books falhos e http429 e o sucesso não apaga o diag
   assert.match(workerSource, /lastError: successScanLastError\(readStats\.http429\)/);
   assert.match(workerSource, /booksFailed: readStats\.booksFailed/);
   assert.match(workerSource, /http429: readStats\.http429/);
-  assert.match(panel, /falhos \$\{booksFailed\} · http429 \$\{http429\}/);
+  assert.match(panel, /falhos \$\{booksFailed\} · http429 \$\{http429\} · fonte \$\{quoteSource\}/);
+  assert.match(workerSource, /quoteSource: "exchange-api"/);
   assert.match(workerSource, /function roiMeetsEntryFloor\(roi\) \{\s*return Number\(roi\) > 0;/);
   assert.match(workerSource, /const MIN_STAKE = 1; \/\/ USD/);
+});
+
+test("conta autenticada continua na aba e catálogo não cai no site", async () => {
+  let pageCalls = 0;
+  let directCalls = 0;
+  const account = await worker.getJson(ticklayConfig, "", "/account", {
+    pageRequest: async (url) => {
+      pageCalls += 1;
+      assert.equal(url, "https://ticklay.com/api/ticklay/account");
+      return { status: 200, body: { id: "acc-1" } };
+    },
+    directRequest: async () => {
+      throw new Error("conta Ticklay continua na aba logada");
+    }
+  });
+  assert.equal(account.id, "acc-1");
+  assert.equal(pageCalls, 1);
+
+  const catalog = await worker.getJson(ticklayConfig, "", "/events?offset=0", {
+    pageRequest: async () => {
+      throw new Error("catálogo Ticklay não pode sair pela aba");
+    },
+    directRequest: async (url) => {
+      directCalls += 1;
+      assert.equal(url, "https://exchange-api.ticklay.com/api/events?offset=0");
+      return { status: 200, body: { events: [{ id: "evt-1" }] } };
+    }
+  });
+  assert.equal(catalog.events[0].id, "evt-1");
+  assert.equal(directCalls, 1);
 });

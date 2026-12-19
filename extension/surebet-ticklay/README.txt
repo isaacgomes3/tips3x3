@@ -1,8 +1,11 @@
-SUREBET TICKLAY — EXTENSÃO v2.0.15
+SUREBET TICKLAY — EXTENSÃO v2.0.16
 
-Adaptação para https://ticklay.com. Usa as rotas same-origin
-https://ticklay.com/api/ticklay, com cookies da sessão mantidos pelo próprio
-site. Não deve ser instalada junto com outra variante Ticklay na mesma aba.
+Adaptação para https://ticklay.com. Catálogo, cotação e liquidez vêm somente
+de https://exchange-api.ticklay.com/api. A extensão não lê eventos, books nem
+odds no site ticklay.com nem no DOM. O POST da ordem continua em
+https://ticklay.com/api/ticklay/offers, na aba logada, com os cookies da
+sessão mantidos pelo próprio site. Não deve ser instalada junto com outra
+variante Ticklay na mesma aba.
 
 Variante isolada da Surebet Matchbook padrão e das demais extensões Tips3x3.
 Não lê nem grava configurações de outras extensões, filtros ou aplicativos.
@@ -138,10 +141,11 @@ Trecho crítico antes do POST:
 - grava a intenção do lote antes da mutação monetária;
 - uma reserva comprovadamente abortada antes do POST devolve seu número e seus
   centavos; envio aceito ou de resultado incerto nunca é devolvido;
-- no primeiro lote do mercado, usa a própria leitura fresca do cálculo e não exige
-  um segundo GET final; se ela envelhecer mais de 500 ms, aborta sem POST;
-- do segundo lote em diante, faz um GET final do mercado exato com profundidade 1,
-  sem bloquear PUT/DELETE de proteção;
+- toda entrada, inclusive a primeira, faz uma nova leitura daquele mercado na
+  API pública imediatamente antes do POST; se a leitura do cálculo envelhecer
+  mais de 500 ms, aborta sem POST;
+- a conferência final consulta o mercado exato com profundidade 1 na API
+  pública, sem bloquear PUT/DELETE de proteção e sem reler o site;
 - valida as mesmas odds e cobertura integral da stake em cada uma das três L1;
 - também confirma execução ligada, pré-live e posse da trava;
 - toda criação ou alteração de aposta exige uma leitura in-play bem-sucedida no
@@ -189,8 +193,8 @@ Confirmação e prevenção de duplicidade:
 Entradas consecutivas no mesmo mercado:
 - a extensão sempre refaz a leitura usada no cálculo; o book descoberto não é
   reutilizado;
-- a primeira entrada usa essa leitura fresca sem um segundo GET; entradas a partir
-  da segunda fazem uma releitura L1 final imediatamente antes do POST;
+- toda entrada, inclusive a primeira, faz uma releitura L1 final daquele
+  mercado na API pública imediatamente antes do POST;
 - havendo lote anterior no mesmo mercado, relê suas três ofertas originais por IDs
   exatos antes de permitir a nova entrada;
 - a mesma combinação de odds não é enviada enquanto qualquer lote anterior estiver

@@ -112,7 +112,7 @@ test("manifesto identifica a extensão separada Surebet Ticklay", () => {
 
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.name, "Surebet Ticklay");
-  assert.equal(manifest.version, "2.0.15");
+  assert.equal(manifest.version, "2.0.16");
   assert.equal(manifest.action.default_title, "Surebet Ticklay");
   assert.equal(manifest.description, "Surebet Ticklay para Match Odds pré-live.");
   assert.doesNotMatch(manifest.description, /ROI|\d+% da L1/);
@@ -170,6 +170,9 @@ test("pacote usa somente identidade, hosts e rota de mercado do Ticklay", () => 
   assert.match(client, /return "https:\/\/ticklay\.com\/api\/ticklay"/);
   assert.equal(mexchange.siteKind("https://www.ticklay.com/exchange/soccer/1"), "ticklay");
   assert.equal(mexchange.apiBase("https://www.ticklay.com"), "https://ticklay.com/api/ticklay");
+  assert.equal(mexchange.exchangeApiBase(), "https://exchange-api.ticklay.com/api");
+  assert.match(client, /const base = exchangeApiBase\(\)/);
+  assert.doesNotMatch(client, /apiBase\(pageUrl, forceKind\);\s*const first = await getJson\(\s*`\$\{base\}\/events\//);
   assert.match(panel, /https:\/\/ticklay\.com\/exchange\?evento=\$\{encodeURIComponent\(eventId\)\}/);
   for (const file of textFiles) assert.doesNotMatch(source(file), /betespecial/i, file);
 });
@@ -206,9 +209,9 @@ test("comissão da conta Matchbook aceita percentual e fração", () => {
   assert.equal(worker.normalizeAccountCommission(40), 2);
 });
 
-test("liquidez visível trunca em centavos e releitura final começa na segunda entrada", () => {
+test("liquidez visível trunca em centavos e toda entrada relê o book antes do POST", () => {
   assert.equal(worker.visibleL1Liquidity(1.999), 1.99);
-  assert.equal(worker.entryRequiresFinalBookReread(1), false);
+  assert.equal(worker.entryRequiresFinalBookReread(1), true);
   assert.equal(worker.entryRequiresFinalBookReread(2), true);
   assert.equal(worker.entryRequiresFinalBookReread(99), true);
   assert.equal(worker.entryRequiresFinalBookReread(0), true);
@@ -1062,7 +1065,7 @@ test("extração agrupa duplicatas da L1 e descarta níveis inferiores", () => {
   assert.equal(quote.home.availableLiquidity, 15);
 });
 
-test("GET final condicional não bloqueia proteção e ainda precede WAL e o único POST", () => {
+test("GET final da API pública não bloqueia proteção e ainda precede WAL e o único POST", () => {
   const workerSource = source("worker.js");
   const rereadDecision = workerSource.indexOf("const requiresFinalBookReread = entryRequiresFinalBookReread");
   const finalGet = workerSource.indexOf("? await readFinalEntryBookOnce", rereadDecision);
@@ -1157,6 +1160,52 @@ test("leitura final consulta depth 1 no mesmo frame autenticado", async () => {
   }
 });
 
+test("leitura final Ticklay consulta o mercado na API pública e não no site", async () => {
+  const previousFetch = global.fetch;
+  let requested = "";
+  const ticklayEvent = {
+    id: "event-1",
+    markets: [{
+      id: "market-1",
+      name: "Match Odds",
+      marketType: "MATCH_ODDS",
+      runners: [
+        { id: "home", name: "Casa", backPrices: [{ side: "back", decimalOdds: 3.3, availableAmount: 10 }] },
+        { id: "draw", name: "Draw", backPrices: [{ side: "back", decimalOdds: 3.4, availableAmount: 10 }] },
+        { id: "away", name: "Fora", backPrices: [{ side: "back", decimalOdds: 3.5, availableAmount: 10 }] }
+      ]
+    }]
+  };
+  global.fetch = async (url) => {
+    requested = String(url);
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => "" },
+      text: async () => JSON.stringify(ticklayEvent)
+    };
+  };
+  try {
+    const result = await worker.readFinalEntryBookOnce(
+      {
+        ticklay: true,
+        api: "https://ticklay.com/api/ticklay",
+        exchangeApi: "https://exchange-api.ticklay.com/api"
+      },
+      { tabId: 7, frameId: 9 },
+      "event-1",
+      "match-odds",
+      "market-1"
+    );
+    assert.ok(result.quote);
+    assert.match(requested, /^https:\/\/exchange-api\.ticklay\.com\/api\/events\/event-1\?priceDepth=1&marketIds=market-1$/);
+    assert.doesNotMatch(requested, /ticklay\.com\/api\/ticklay\/events/);
+  } finally {
+    if (previousFetch === undefined) delete global.fetch;
+    else global.fetch = previousFetch;
+  }
+});
+
 test("identidades de interface são próprias e a trava de ordens continua compartilhada", () => {
   const workerSource = source("worker.js");
   const panel = source(path.join("content", "panel.js"));
@@ -1216,10 +1265,35 @@ test("aviso responsável só confirma a assinatura exata da Matchbook", () => {
   assert.doesNotMatch(sessionSource, /characterData:\s*true/);
 });
 
-test("leitura same-origin do Ticklay normaliza mercados-objeto e horário ISO sem fuso", () => {
+test("leitura da API pública do Ticklay normaliza mercados-objeto e horário ISO sem fuso", () => {
   const workerSource = source("worker.js");
-  assert.match(workerSource, /normalizeTicklayBody\(pathOrUrl, \(await requestPage\(url\)\)\.body\)/);
+  assert.match(workerSource, /normalizeTicklayBody\(pathOrUrl, \(await requestDirect\(url, token\)\)\.body\)/);
+  assert.match(workerSource, /exchange-api\.ticklay\.com/);
   assert.match(workerSource, /marketsLimit:\s*"10"/);
+  const ticklayFinalRead = workerSource.slice(
+    workerSource.indexOf("async function readFinalEntryBookOnce"),
+    workerSource.indexOf("function frameScore")
+  );
+  assert.match(ticklayFinalRead, /if \(config\.ticklay\)/);
+  assert.match(ticklayFinalRead, /await getJson\(/);
+  assert.doesNotMatch(
+    ticklayFinalRead.slice(0, ticklayFinalRead.indexOf("if (!eventId || !marketId")),
+    /config\.api/
+  );
+  assert.equal(
+    worker.endpointUrl(
+      { ticklay: true, api: "https://ticklay.com/api/ticklay", exchangeApi: "https://exchange-api.ticklay.com/api" },
+      "/events/evt-1?priceDepth=1&marketIds=m1"
+    ),
+    "https://exchange-api.ticklay.com/api/events/evt-1?priceDepth=1&marketIds=m1"
+  );
+  assert.equal(
+    worker.endpointUrl(
+      { ticklay: true, api: "https://ticklay.com/api/ticklay", exchangeApi: "https://exchange-api.ticklay.com/api" },
+      "/offers"
+    ),
+    "https://ticklay.com/api/ticklay/offers"
+  );
 
   const start = "2026-12-18T14:30:00";
   assert.equal(Number.isFinite(worker.parseEventStart(start)), true);

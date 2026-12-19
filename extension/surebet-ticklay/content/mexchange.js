@@ -15,6 +15,10 @@
     return "https://ticklay.com/api/ticklay";
   }
 
+  function exchangeApiBase() {
+    return "https://exchange-api.ticklay.com/api";
+  }
+
   function webOrigin(pageUrl, forceKind) {
     const kind = forceKind || siteKind(pageUrl);
     if (kind !== "ticklay") throw new Error("Origem Ticklay inválida");
@@ -285,9 +289,9 @@
   }
 
   async function getEventWithScore(eventId, token, pageUrl, forceKind) {
-    const base = apiBase(pageUrl, forceKind);
+    const base = exchangeApiBase();
     const first = await getJson(
-      `${base}/events/${encodeURIComponent(eventId)}?odds-type=DECIMAL&price-depth=3`,
+      `${base}/events/${encodeURIComponent(eventId)}?priceDepth=3`,
       token,
       pageUrl,
       forceKind,
@@ -297,7 +301,7 @@
     const priced = (cs.runners || []).some((r) => (r.prices || []).length > 0);
     if (priced) return first;
     return getJson(
-      `${base}/events/${encodeURIComponent(eventId)}?odds-type=DECIMAL&market-ids=${encodeURIComponent(cs.id)}`,
+      `${base}/events/${encodeURIComponent(eventId)}?marketIds=${encodeURIComponent(cs.id)}`,
       token,
       pageUrl,
       forceKind,
@@ -305,9 +309,9 @@
   }
 
   async function getEventWithTotal(eventId, token, pageUrl, forceKind) {
-    const base = apiBase(pageUrl, forceKind);
+    const base = exchangeApiBase();
     const first = await getJson(
-      `${base}/events/${encodeURIComponent(eventId)}?odds-type=DECIMAL&price-depth=3`,
+      `${base}/events/${encodeURIComponent(eventId)}?priceDepth=3`,
       token,
       pageUrl,
       forceKind,
@@ -321,7 +325,7 @@
     if (!needIds.length) return first;
     try {
       const priced = await getJson(
-        `${base}/events/${encodeURIComponent(eventId)}?odds-type=DECIMAL&price-depth=3&market-ids=${encodeURIComponent(needIds.join(","))}`,
+        `${base}/events/${encodeURIComponent(eventId)}?priceDepth=3&marketIds=${encodeURIComponent(needIds.join(","))}`,
         token,
         pageUrl,
         forceKind,
@@ -360,7 +364,7 @@
     if (quote.odds == null) {
       return { ok: false, error: `Sem odd lay no book Over ${want}`, ...quote };
     }
-    return { ok: true, ...quote, api: apiBase(pageUrl, kind), kind };
+    return { ok: true, ...quote, api: exchangeApiBase(), kind };
   }
 
   async function quoteLayScore({ pageUrl, eventId, score, token, forceKind }) {
@@ -382,7 +386,7 @@
     if (quote.odds == null) {
       return { ok: false, error: "Sem odd lay no book 3-3", ...quote };
     }
-    return { ok: true, ...quote, api: apiBase(pageUrl, kind), kind };
+    return { ok: true, ...quote, api: exchangeApiBase(), kind };
   }
 
   /**
@@ -1125,6 +1129,7 @@
     MIN_STAKE_USD,
     siteKind,
     apiBase,
+    exchangeApiBase,
     kindFromAuthUrl,
     extractEventId,
     amountToApiStake,

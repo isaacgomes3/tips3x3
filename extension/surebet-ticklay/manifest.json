@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Surebet Ticklay",
-  "version": "2.0.15",
+  "version": "2.0.16",
   "description": "Surebet Ticklay para Match Odds pré-live.",
   "permissions": [
     "storage",
