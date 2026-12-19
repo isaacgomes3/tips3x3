@@ -1,0 +1,17 @@
+#surebet-ticklay-root-host {
+  position: fixed !important;
+  top: 76px !important;
+  right: 386px !important;
+  z-index: 2147483647 !important;
+  display: block;
+  pointer-events: auto !important;
+}
+
+@media (max-width: 780px) {
+  #surebet-ticklay-root-host {
+    top: auto !important;
+    right: auto !important;
+    bottom: 18px !important;
+    left: 18px !important;
+  }
+}

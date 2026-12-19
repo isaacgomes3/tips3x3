@@ -1,0 +1,21 @@
+self.SUREBET_TICKLAY_CONFIG = Object.freeze({
+  venue: "ticklay",
+  product: "surebet-ticklay",
+  label: "Ticklay",
+  appName: "Surebet Ticklay",
+  site: "https://ticklay.com",
+  web: "https://ticklay.com",
+  api: "https://ticklay.com/api/ticklay",
+  offersApi: "https://ticklay.com/api/ticklay",
+  exchangeApi: "https://exchange-api.ticklay.com/api",
+  panel: "https://tips3x3.com",
+  scanIntervalMs: 5_000,
+  catalogTriageIntervalMs: 2_500,
+  inplayRefreshIntervalMs: 12_000,
+  hotScanMinIntervalMs: 100,
+  hotScanMaxIntervalMs: 250,
+  mediumLiquidityScanIntervalMs: 2_000,
+  slowLiquidityScanIntervalMs: 12_000,
+  nearSurebetGapPct: 1,
+  ticklay: true
+});
