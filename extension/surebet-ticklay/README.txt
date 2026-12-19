@@ -1,4 +1,4 @@
-SUREBET TICKLAY — EXTENSÃO v2.0.13
+SUREBET TICKLAY — EXTENSÃO v2.0.14
 
 Adaptação para https://ticklay.com. Usa as rotas same-origin
 https://ticklay.com/api/ticklay, com cookies da sessão mantidos pelo próprio
@@ -6,13 +6,10 @@ site. Não deve ser instalada junto com outra variante Ticklay na mesma aba.
 
 Variante isolada da Surebet Matchbook padrão e das demais extensões Tips3x3.
 Não lê nem grava configurações de outras extensões, filtros ou aplicativos.
-As regras estratégicas padrão são: lucro e ROI líquidos estritamente acima de 0%.
-O ROI líquido estritamente acima de 0% continua sendo o critério do modo normal.
-O painel possui um modo de entrada teste, desligado por padrão, que aceita ROI
-líquido negativo de até -0,5%; ele continua enviando ordens reais quando ativado.
-O interruptor grava `testMode` em `chrome.storage.sync` no mesmo instante em que é ligado ou desligado, e o `scan()` usa esse valor.
-depois da comissão e uso do maior lote equalizado que caiba simultaneamente no
-saldo executável e na liquidez L1 integral das três seleções.
+As regras estratégicas são: lucro e ROI líquidos estritamente acima de 0%,
+depois da comissão, e uso do maior lote equalizado que caiba simultaneamente no
+saldo executável e na liquidez L1 integral das três seleções. O piso de liquidez
+é 1 USD. Valor antigo de modo teste no storage é ignorado.
 
 Esta versão usa service worker, cliente Mexchange e painel flutuante dentro do
 Ticklay. Quando uma oportunidade passa o filtro, o service worker envia a ordem

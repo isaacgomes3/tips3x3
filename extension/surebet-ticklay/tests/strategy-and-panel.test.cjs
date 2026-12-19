@@ -112,7 +112,7 @@ test("manifesto identifica a extensão separada Surebet Ticklay", () => {
 
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.name, "Surebet Ticklay");
-  assert.equal(manifest.version, "2.0.13");
+  assert.equal(manifest.version, "2.0.14");
   assert.equal(manifest.action.default_title, "Surebet Ticklay");
   assert.equal(manifest.description, "Surebet Ticklay para Match Odds pré-live.");
   assert.doesNotMatch(manifest.description, /ROI|\d+% da L1/);
@@ -307,14 +307,14 @@ test("qualquer ROI teórico líquido estritamente acima de zero entra na fila", 
   assert.equal(positive.isOpportunity, true);
 });
 
-test("modo teste aceita ROI negativo limitado a 0,5% sem alterar o modo normal", () => {
+test("ROI negativo continua fora mesmo com testMode antigo no settings", () => {
   const quote = queueQuote([100, 100, 100], [1.94, 3.75, 4.5]);
   const normal = worker.calculateLiquidityQueueMetrics(
     quote,
     { commission: 4.5, minRoi: 0, preliveBankPct: 100 },
     100_000
   );
-  const testMode = worker.calculateLiquidityQueueMetrics(
+  const leftoverTestMode = worker.calculateLiquidityQueueMetrics(
     quote,
     { commission: 4.5, minRoi: -0.5, testMode: true, preliveBankPct: 100 },
     100_000
@@ -322,14 +322,14 @@ test("modo teste aceita ROI negativo limitado a 0,5% sem alterar o modo normal",
 
   assert.ok(normal.netRoi < 0);
   assert.equal(normal.isOpportunity, false);
-  assert.ok(testMode.netRoi >= -0.5);
-  assert.equal(testMode.isOpportunity, true);
+  assert.ok(leftoverTestMode.netRoi < 0);
+  assert.equal(leftoverTestMode.isOpportunity, false);
   assert.equal(worker.calculateOrder(quote, 100_000, {}, {
     commission: 4.5,
     minRoi: -0.5,
     testMode: true,
     preliveBankPct: 100
-  }).ok, true);
+  }).ok, false);
   assert.equal(worker.calculateOrder(quote, 100_000, {}, {
     commission: 4.5,
     minRoi: 0,
@@ -1482,21 +1482,20 @@ test("painel mostra competição, data e contagem regressiva logo abaixo do even
   assert.ok(resultMetaIndex > eventMetaIndex, "os metadados do evento precisam vir antes do resultado financeiro");
 });
 
-test("interruptor de entrada teste grava testMode no storage do worker", () => {
+test("painel e worker não usam mais o modo de entrada teste", () => {
   const panel = source(path.join("content", "panel.js"));
-  const bindStart = panel.indexOf("  function bindUi()");
-  const bindEnd = panel.indexOf("\n\n  function show()", bindStart);
-  assert.ok(bindStart >= 0 && bindEnd > bindStart, "bindUi precisa existir no painel");
-  const bind = panel.slice(bindStart, bindEnd);
-  assert.match(bind, /ui\.testMode\.addEventListener\("change", saveSettings\)/);
-  assert.match(panel, /testMode:\s*ui\.testMode\.checked/);
-  assert.match(panel, /type:\s*"SMB_SET_SETTINGS"/);
+  assert.doesNotMatch(panel, /data-test-mode|Entrada teste|aceita ROI até/);
+  assert.doesNotMatch(panel, /testMode/);
 
   const workerSource = source("worker.js");
-  assert.match(workerSource, /chrome\.storage\.sync\.get\(DEFAULTS\)/);
-  assert.match(workerSource, /const testMode = raw\.testMode === true/);
-  assert.match(workerSource, /if \(settings\?\.testMode !== true\) return 0/);
-  assert.match(workerSource, /await chrome\.storage\.sync\.set\(patch\)/);
+  const sanitize = workerSource.slice(
+    workerSource.indexOf("function sanitizeSettings"),
+    workerSource.indexOf("function minimumAllowedRoi")
+  );
+  assert.doesNotMatch(sanitize, /testMode|testMaxNegativeRoi/);
+  assert.match(workerSource, /function minimumAllowedRoi\(\) \{\s*[\s\S]*?return 0;/);
+  assert.match(workerSource, /function roiMeetsEntryFloor\(roi\) \{\s*return Number\(roi\) > 0;/);
+  assert.match(workerSource, /chrome\.storage\.sync\.remove\(\["live", "liveBankPct", "testMode", "testMaxNegativeRoi"\]\)/);
 });
 
 test("painel ignora resposta GET antiga que chega depois da resposta mais nova", () => {

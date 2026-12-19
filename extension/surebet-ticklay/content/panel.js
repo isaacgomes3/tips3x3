@@ -10,8 +10,6 @@
     enabled: false,
     prelive: true,
     soundAlerts: true,
-    testMode: false,
-    testMaxNegativeRoi: 0.5,
     preliveBankPct: 100,
     commission: 2,
     minRoi: 0
@@ -124,10 +122,6 @@
             <div class="smb-label">Alerta sonoro</div>
             <label class="smb-switch smb-switch-sm" title="Som ao enviar ou casar operação"><input type="checkbox" data-sound><span class="smb-slider"></span></label>
           </div>
-          <div class="smb-sound-row smb-test-row">
-            <div><div class="smb-label">Entrada teste (ordem real)</div><div class="smb-muted" style="font-size:9px;margin-top:3px">aceita ROI até −0,5%</div></div>
-            <label class="smb-switch smb-switch-sm" title="Permite entrada com ROI negativo de até 0,5%"><input type="checkbox" data-test-mode><span class="smb-slider"></span></label>
-          </div>
         </section>
         <div class="smb-compact-status" data-status><span>Iniciando</span><span class="smb-status-meta">—</span></div>
         <section class="smb-operations">
@@ -142,7 +136,6 @@
       host, wrap,
       enabled: wrap.querySelector("[data-enabled]"),
       sound: wrap.querySelector("[data-sound]"),
-      testMode: wrap.querySelector("[data-test-mode]"),
       status: wrap.querySelector("[data-status]"),
       balance: wrap.querySelector("[data-balance]"),
       entryCount: wrap.querySelector("[data-entry-count]"),
@@ -159,8 +152,7 @@
   function readUi() {
     return {
       enabled: ui.enabled.checked,
-      soundAlerts: ui.sound.checked,
-      testMode: ui.testMode.checked
+      soundAlerts: ui.sound.checked
     };
   }
 
@@ -168,7 +160,6 @@
     if (!ui) return;
     ui.enabled.checked = Boolean(settings.enabled);
     ui.sound.checked = settings.soundAlerts !== false;
-    ui.testMode.checked = settings.testMode === true;
   }
 
   function unlockAudio() {
@@ -412,7 +403,6 @@
       unlockAudio();
       saveSettings();
     });
-    ui.testMode.addEventListener("change", saveSettings);
     ui.wrap.addEventListener("pointerdown", unlockAudio);
     ui.min.addEventListener("click", () => ui.wrap.classList.add("collapsed"));
     ui.expand.addEventListener("click", () => ui.wrap.classList.remove("collapsed"));

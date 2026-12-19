@@ -54,8 +54,6 @@ const DEFAULTS = Object.freeze({
   enabled: false,
   prelive: true,
   soundAlerts: true,
-  testMode: false,
-  testMaxNegativeRoi: 0.5,
   ...FIXED_OPERATIONAL_SETTINGS
 });
 
@@ -110,7 +108,7 @@ function installSurebetWorker(config) {
     await chrome.storage.sync.set(
       details.reason === "install" ? DEFAULTS : FIXED_OPERATIONAL_SETTINGS
     );
-    await chrome.storage.sync.remove(["live", "liveBankPct"]);
+    await chrome.storage.sync.remove(["live", "liveBankPct", "testMode", "testMaxNegativeRoi"]);
     const local = await chrome.storage.local.get({ surebetBatches: {}, surebetBookGuards: {} });
     const valid = Object.fromEntries(
       Object.entries(local.surebetBatches || {}).filter(([, batch]) => validBatch(batch))
@@ -2331,35 +2329,24 @@ async function scan(config, trigger) {
 }
 
 function sanitizeSettings(raw) {
-  const testMode = raw.testMode === true;
-  const configuredLoss = Number(raw.testMaxNegativeRoi);
-  const testMaxNegativeRoi = Number.isFinite(configuredLoss)
-    ? Math.min(0.5, Math.max(0, configuredLoss))
-    : 0.5;
   return {
     enabled: Boolean(raw.enabled),
     prelive: true,
     soundAlerts: raw.soundAlerts !== false,
-    testMode,
-    testMaxNegativeRoi,
     ...FIXED_OPERATIONAL_SETTINGS,
-    minRoi: testMode ? -testMaxNegativeRoi : 0,
+    minRoi: 0,
     commission: currentCommissionPct
   };
 }
 
-function minimumAllowedRoi(settings) {
-  // Paridade com a Matchbook: fora do modo teste, o piso é sempre ROI
-  // líquido estritamente positivo. Um minRoi negativo isolado não pode
-  // alterar o motor normal nem autorizar uma entrada real.
-  if (settings?.testMode !== true) return 0;
-  const value = Number(settings?.minRoi);
-  return Number.isFinite(value) ? Math.min(0, Math.max(-0.5, value)) : 0;
+function minimumAllowedRoi() {
+  // O piso é sempre ROI líquido estritamente positivo. Valor antigo de
+  // modo de teste ou minRoi negativo no storage não altera o motor.
+  return 0;
 }
 
-function roiMeetsEntryFloor(roi, settings) {
-  const floor = minimumAllowedRoi(settings);
-  return floor < 0 ? Number(roi) >= floor : Number(roi) > 0;
+function roiMeetsEntryFloor(roi) {
+  return Number(roi) > 0;
 }
 
 async function setStatus(next) {
