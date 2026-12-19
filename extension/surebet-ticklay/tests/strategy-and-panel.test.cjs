@@ -112,7 +112,7 @@ test("manifesto identifica a extensão separada Surebet Ticklay", () => {
 
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.name, "Surebet Ticklay");
-  assert.equal(manifest.version, "2.0.11");
+  assert.equal(manifest.version, "2.0.12");
   assert.equal(manifest.action.default_title, "Surebet Ticklay");
   assert.equal(manifest.description, "Surebet Ticklay para Match Odds pré-live.");
   assert.doesNotMatch(manifest.description, /ROI|\d+% da L1/);
@@ -217,36 +217,36 @@ test("liquidez visível trunca em centavos e releitura final começa na segunda 
   assert.equal(worker.usableL2, undefined);
 });
 
-test("saldo Ticklay aceita USD e mantém compatibilidade de parsing", async () => {
+test("saldo Ticklay aceita somente USD", async () => {
   const cases = [
-    ["R$ 1.848,80", 1848.8],
-    ["1.848,80 R$", 1848.8],
-    ["R$1.848,80", 1848.8],
-    ["1.848,80R$", 1848.8],
-    ["R$\u00a01,848.80", 1848.8],
-    ["1,848.80\u00a0R$", 1848.8],
-    ["Saldo disponível R$ 506,63", 506.63],
-    ["Saldo disponível 506,63 R$", 506.63]
+    ["USD 1.848,80", 1848.8],
+    ["1.848,80 USD", 1848.8],
+    ["USD1.848,80", 1848.8],
+    ["1.848,80USD", 1848.8],
+    ["USD\u00a01,848.80", 1848.8],
+    ["1,848.80\u00a0USD", 1848.8],
+    ["Saldo disponível USD 506,63", 506.63],
+    ["Saldo disponível 506,63 USD", 506.63]
   ];
   for (const [text, expected] of cases) {
     assert.equal(worker.parseMatchbookBalanceText(text), expected, text);
-    assert.equal(mexchange.parseBrlCurrencyText(text), expected, text);
+    assert.equal(mexchange.parseUsdCurrencyText(text), expected, text);
   }
   assert.equal(worker.parseMatchbookBalanceText("AVAILABLE $1,848.80"), 1848.8);
   assert.equal(worker.parseMatchbookBalanceText("98,25 USD"), 98.25);
   assert.equal(worker.parseMatchbookBalanceText("USD 98,25"), 98.25);
-  assert.equal(mexchange.parseBrlCurrencyText("98,25 USD"), 98.25);
+  assert.equal(mexchange.parseUsdCurrencyText("98,25 USD"), 98.25);
   assert.equal(worker.parseMatchbookBalanceText("1.848,80"), null);
-  assert.equal(mexchange.parseBrlCurrencyText("1.848,80"), null);
+  assert.equal(mexchange.parseUsdCurrencyText("1.848,80"), null);
 
   const node = {
-    textContent: "1.848,80 R$",
+    textContent: "1.848,80 USD",
     getAttribute: () => null
   };
   const scraped = mexchange.scrapeBalanceFromDom({
     body: {
       querySelectorAll: () => [node],
-      innerText: "Saldo disponível 1.848,80 R$"
+      innerText: "Saldo disponível 1.848,80 USD"
     }
   });
   assert.equal(scraped?.balance, 1848.8);
@@ -258,7 +258,7 @@ test("saldo Ticklay aceita USD e mantém compatibilidade de parsing", async () =
     innerWidth: global.innerWidth
   };
   const balanceElement = {
-    textContent: "1.848,80 R$",
+    textContent: "1.848,80 USD",
     className: "account-balance",
     id: "",
     parentElement: { className: "header" },
@@ -657,6 +657,52 @@ test("payload e prova usam exatamente as stakes assinadas", () => {
   assert.equal(signed.batch.totalStake, 30);
   assert.equal(signed.batch.legs.reduce((sum, leg) => sum + leg.centSignatureDeltaCents, 0), 0);
   assert.equal(proof.customerRef, signed.batch.id);
+});
+
+test("POST Ticklay só conta a ordem quando a exchange confirma o envio", () => {
+  const offer = {
+    eventId: "event-1",
+    marketId: "market-1",
+    runnerId: "home",
+    side: "back",
+    odds: 3.3,
+    stake: 1,
+    keepInPlay: false
+  };
+  const submitted = worker.ticklayPlacementFromResponse(offer, {
+    intent: { state: "submitted", offerIds: ["off-1"] }
+  });
+  const matched = worker.ticklayPlacementFromResponse(offer, {
+    intent: { state: "matched", offerIds: ["off-2"] }
+  });
+  const rejected = worker.ticklayPlacementFromResponse(offer, {
+    intent: { state: "rejected", offerIds: ["off-3"] },
+    message: "Aposta recusada pela exchange."
+  });
+  const unconfirmed = worker.ticklayPlacementFromResponse(offer, {
+    intent: { state: "open", offerIds: [] }
+  });
+
+  assert.equal(submitted.ok, true);
+  assert.equal(submitted.offers[0].id, "off-1");
+  assert.equal(matched.ok, true);
+  assert.equal(matched.offers[0].id, "off-2");
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.definite, true);
+  assert.equal(unconfirmed.ok, false);
+  assert.equal(unconfirmed.definite, false);
+
+  const workerSource = source("worker.js");
+  const post = workerSource.slice(
+    workerSource.indexOf("async function postOffersOnce"),
+    workerSource.indexOf("async function updateOfferOnce")
+  );
+  assert.match(post, /method:\s*"POST"/);
+  assert.match(post, /pageRequest\(url/);
+  assert.match(post, /ticklayPlacementFromResponse\(offer, result\.body\)/);
+  assert.match(post, /endpointUrl\(config, "\/offers"\)/);
+  assert.match(source("config.js"), /https:\/\/ticklay\.com\/api\/ticklay/);
+  assert.doesNotMatch(post, /betslip|boletim|input\.value/);
 });
 
 test("níveis inferiores ausentes ou rasos não alteram a ordem calculada pela L1", () => {

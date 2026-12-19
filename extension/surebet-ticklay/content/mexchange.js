@@ -45,7 +45,7 @@
     return loose ? loose[1] : "";
   }
 
-  const MIN_STAKE_BRL = 1;
+  const MIN_STAKE_USD = 1;
 
   /** Lay: API stake = responsabilidade / (odd - 1). Back: stake = valor. */
   function amountToApiStake(amount, odds, side) {
@@ -60,7 +60,7 @@
   }
 
   /** Responsabilidade mínima para atingir stake >= min (lay). */
-  function minLiabilityForOdds(odds, minStake = MIN_STAKE_BRL) {
+  function minLiabilityForOdds(odds, minStake = MIN_STAKE_USD) {
     const o = Number(odds);
     if (!Number.isFinite(o) || o <= 1.01) return null;
     return Math.ceil(minStake * (o - 1) * 100) / 100;
@@ -443,15 +443,15 @@
     if (stake == null || stake <= 0) {
       return {
         ok: false,
-        error: `Stake API inválida (resp R$ ${amount} · odd ${odds})`,
+        error: `Stake API inválida (resp USD ${amount} · odd ${odds})`,
         quote,
       };
     }
 
     let bumped = false;
-    // Mexchange: MIN_BET BRL = 1 (stake da API, não a responsabilidade)
-    if (stake < MIN_STAKE_BRL) {
-      stake = MIN_STAKE_BRL;
+    // Mexchange: MIN_BET USD = 1 (stake da API, não a responsabilidade)
+    if (stake < MIN_STAKE_USD) {
+      stake = MIN_STAKE_USD;
       bumped = true;
     }
     // Resp efetiva = stake × (odd−1) — espelha o mercado após arredondar stake
@@ -527,7 +527,7 @@
           : "";
       const hint =
         /min|mínim|minimum|stake/i.test(msg)
-          ? ` · mín. stake R$${MIN_STAKE_BRL} ⇒ resp ≥ R$${minLiabilityForOdds(odds) || "?"}`
+          ? ` · mín. stake USD ${MIN_STAKE_USD} ⇒ resp ≥ USD ${minLiabilityForOdds(odds) || "?"}`
           : identicalTooSoon
             ? " · aguarde alguns segundos (anti-duplicata do Ticklay)"
             : "";
@@ -927,13 +927,13 @@
         const n = Number(s.replace(",", "."));
         return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
       }
-      // R$ 1.234,56
-      const br = s.match(/R\$\s*([\d.]+),(\d{2})/);
+      // USD 1.234,56 ou USD 1,234.56
+      const br = s.match(/(?:USD|\$)\s*([\d.]+),(\d{2})/i);
       if (br) {
         const n = Number(br[1].replace(/\./g, "") + "." + br[2]);
         return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
       }
-      const us = s.match(/R\$\s*([\d,]+)\.(\d{2})/);
+      const us = s.match(/(?:USD|\$)\s*([\d,]+)\.(\d{2})/i);
       if (us) {
         const n = Number(us[1].replace(/,/g, "") + "." + us[2]);
         return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
@@ -1058,14 +1058,10 @@
     return fetchBalanceAlongPaths(pageUrl, forceKind, BALANCE_PATHS);
   }
 
-  function parseBrlCurrencyText(raw) {
+  function parseUsdCurrencyText(raw) {
     const text = String(raw || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
-    if (!/(?:R\$|\$|USD)/i.test(text)) return null;
+    if (!/(?:\$|USD)/i.test(text)) return null;
     const patterns = [
-      /R\$\s*(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})(?!\d)/i,
-      /R\$\s*(\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2})(?!\d)/i,
-      /(?:^|[^A-Za-z0-9])(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})(?!\d)\s*R\$/i,
-      /(?:^|[^A-Za-z0-9])(\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2})(?!\d)\s*R\$/i,
       /(?:\$|USD)\s*(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})(?![\d.,])/i,
       /(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})\s*(?:\$|USD)(?![\d.,])/i,
       /(?:\$|USD)\s*(\d{1,3}(?:,\d{3})*\.\d{2}|\d+\.\d{2})/i,
@@ -1104,7 +1100,7 @@
         "[class*='balance' i], [class*='saldo' i], [class*='wallet' i], [class*='fund' i], [data-balance], [data-saldo], [aria-label*='saldo' i], [aria-label*='balance' i]",
       );
       for (const el of nodes) {
-        pushNum(parseBrlCurrencyText(el.textContent || el.getAttribute("aria-label") || ""), "dom-attr");
+        pushNum(parseUsdCurrencyText(el.textContent || el.getAttribute("aria-label") || ""), "dom-attr");
       }
     } catch {
       /* selector :i pode falhar em engines antigas */
@@ -1113,10 +1109,10 @@
     const blob = (root.innerText || "").replace(/\s+/g, " ");
     const labeled = [
       ...blob.matchAll(
-        /(?:Saldo(?:\s*dispon[ií]vel)?|Dispon[ií]vel|Balance|Available(?:\s*funds)?)[^\dR$]{0,24}((?:R\$\s*[\d.,]+|[\d.,]+\s*R\$))/gi,
+        /(?:Saldo(?:\s*dispon[ií]vel)?|Dispon[ií]vel|Balance|Available(?:\s*funds)?)[^\d$]{0,24}((?:(?:USD|\$)\s*[\d.,]+|[\d.,]+\s*(?:USD|\$)))/gi,
       ),
     ];
-    for (const m of labeled) pushNum(parseBrlCurrencyText(m[1]), "dom-label");
+    for (const m of labeled) pushNum(parseUsdCurrencyText(m[1]), "dom-label");
 
     if (!candidates.length) return null;
     candidates.sort((a, b) => b.balance - a.balance);
@@ -1126,7 +1122,7 @@
   }
 
   self.__BA_MEXCHANGE__ = {
-    MIN_STAKE_BRL,
+    MIN_STAKE_USD,
     siteKind,
     apiBase,
     kindFromAuthUrl,
@@ -1152,7 +1148,7 @@
     extractBalanceInfo,
     fetchBalance,
     fetchBalanceFast,
-    parseBrlCurrencyText,
+    parseUsdCurrencyText,
     scrapeBalanceFromDom,
     BALANCE_PATHS,
     FAST_BALANCE_PATHS,

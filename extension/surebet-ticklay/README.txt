@@ -1,4 +1,4 @@
-SUREBET TICKLAY — EXTENSÃO v2.0.11
+SUREBET TICKLAY — EXTENSÃO v2.0.12
 
 Adaptação para https://ticklay.com. Usa as rotas same-origin
 https://ticklay.com/api/ticklay, com cookies da sessão mantidos pelo próprio
@@ -14,7 +14,9 @@ depois da comissão e uso do maior lote equalizado que caiba simultaneamente no
 saldo executável e na liquidez L1 integral das três seleções.
 
 Esta versão usa service worker, cliente Mexchange e painel flutuante dentro do
-Ticklay. A execução é feita pelas rotas autenticadas do site; não
+Ticklay. Quando uma oportunidade passa o filtro, o service worker envia a ordem
+com POST em /offers, na mesma chamada que o site usa para apostar. A ordem só
+conta como enviada se a exchange responder submitted ou matched com id. Não
 digita valores no betslip e não utiliza popup.
 
 O painel mostra saldo executável, execução automática, alerta sonoro e histórico
@@ -45,7 +47,7 @@ Parâmetros fixos:
   a menor liquidez bruta;
 - todas as leituras de entrada usam exclusivamente a melhor odd (L1), sem consultar
   níveis inferiores do book;
-- stake mínima aceita pela exchange: R$ 1,00;
+- stake mínima aceita pela exchange: USD 1,00;
 - somente Match Odds pré-live;
 - somente jogos com início nas próximas 48 horas;
 - novas entradas bloqueadas quando faltarem dois minutos ou menos para o jogo.
@@ -76,7 +78,7 @@ ligadas ao mesmo tempo. A trava impede envios simultâneos, mas não deduplica a
 mesma oportunidade entre duas extensões independentes.
 
 Saldo:
-- primeiro tenta ler o valor monetário visível no cabeçalho, aceitando R$ antes
+- primeiro tenta ler o valor monetário visível no cabeçalho, aceitando USD antes
   ou depois do número;
 - usa os endpoints da Mexchange como alternativas;
 - com execução ligada, atualiza o cabeçalho no máximo a cada seis segundos;
@@ -120,9 +122,9 @@ Dimensionamento da entrada:
 - persiste as stakes já usadas por runner e recusa qualquer assinatura repetida,
   sempre recalculando lucro e ROI após a redução em centavos;
 - se nenhuma redistribuição exclusiva preservar o lote máximo, a L1, a stake mínima
-  de R$ 1,00 e o lucro líquido positivo, o novo lote é recusado em vez de reduzir
+  de USD 1,00 e o lucro líquido positivo, o novo lote é recusado em vez de reduzir
   o total ou repetir valores;
-- não exige um valor fixo de R$ 500 por cotação.
+- não exige um valor fixo de USD 500 por cotação.
 
 Trecho crítico antes do POST:
 - registra a hora em que cada resposta de book realmente terminou;
@@ -228,9 +230,9 @@ Conclusão 3/3 e migração:
   no mesmo ciclo;
 - reconhece os fills do formato oficial `matched-bets`, inclusive stake e odd
   média ponderada, sem usar esses acumulados para esconder saldo pendente;
-- preserva a regra segura da v2.0.2: quando `remaining` é fornecido, R$ 0,01 ou
+- preserva a regra segura da v2.0.2: quando `remaining` é fornecido, USD 0,01 ou
   mais prevalece sobre o texto `status: matched` e mantém a oferta aberta/parcial;
-  nesse caso, somente valor abaixo de R$ 0,01 permite considerá-la integralmente casada;
+  nesse caso, somente valor abaixo de USD 0,01 permite considerá-la integralmente casada;
 - para ofertas exatas, somente o estado `matched` conclui uma perna; `open`,
   `partial`, `cancelled` ou oferta ausente continuam pendentes mesmo que um total
   acumulado antigo seja igual à stake;

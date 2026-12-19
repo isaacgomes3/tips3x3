@@ -1,4 +1,4 @@
-const MIN_STAKE = 1;
+const MIN_STAKE = 1; // USD
 const BATCH_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
 const ENTRY_CUTOFF_LEAD_MS = 2 * 60 * 1_000;
 const PENDING_ENTRY_DEADLINE_LEAD_MS = 1 * 60 * 1_000;
@@ -716,7 +716,7 @@ function entryPayloadProof(payload) {
   return {
     customerRef: textId(payload?.["customer-ref"]),
     offers: (payload?.offers || []).map((offer) => ({
-      runnerId: offer["runner-id"],
+      runnerId: offer.runnerId || offer["runner-id"],
       odds: offer.odds,
       stake: offer.stake
     }))
@@ -2218,7 +2218,7 @@ async function scan(config, trigger) {
         batchId,
         () => batch,
         batch.revision,
-        { lastOrder: `${candidate.eventName} · ${marketLabel(candidate.kind, candidate.line)} · R$ ${money(batch.totalStake)}` }
+        { lastOrder: `${candidate.eventName} · ${marketLabel(candidate.kind, candidate.line)} · USD ${money(batch.totalStake)}` }
       );
       if (accepted?.batch) batch = accepted.batch;
       batches[batchId] = batch;
@@ -2238,7 +2238,7 @@ async function scan(config, trigger) {
 
       void notify(
         `${config.appName} · entrada enviada`,
-        `${candidate.eventName} · ${marketLabel(candidate.kind, candidate.line)} · R$ ${money(batch.totalStake)} · lucro líquido R$ ${money(batch.netProfit)}`,
+        `${candidate.eventName} · ${marketLabel(candidate.kind, candidate.line)} · USD ${money(batch.totalStake)} · lucro líquido USD ${money(batch.netProfit)}`,
         "sent"
       );
       } finally {
@@ -3042,14 +3042,52 @@ async function readMatchbookAccount(config) {
   };
 }
 
+function ticklayPlacementFromResponse(offer, body) {
+  const intent = body?.intent;
+  if (intent && typeof intent === "object") {
+    const state = String(intent.state || "");
+    const ids = Array.isArray(intent.offerIds)
+      ? intent.offerIds.map((id) => textId(id)).filter(Boolean)
+      : [];
+    if (state === "rejected") {
+      return {
+        ok: false,
+        definite: true,
+        reason: textId(body?.message) || "Aposta recusada pela exchange."
+      };
+    }
+    if ((state === "submitted" || state === "matched") && ids.length) {
+      return { ok: true, offers: ids.map((id) => ({ ...offer, id })) };
+    }
+    return {
+      ok: false,
+      definite: false,
+      reason: "Envio recebido sem confirmação. Confira as apostas abertas antes de outra ordem."
+    };
+  }
+  const listed = Array.isArray(body?.offers)
+    ? body.offers
+    : body?.offerId || body?.id ? [{ id: body.offerId || body.id }] : [];
+  const placed = listed
+    .map((created) => ({ ...offer, ...created, id: textId(created?.id || created?.offerId) }))
+    .filter((created) => created.id);
+  if (placed.length) return { ok: true, offers: placed };
+  return { ok: false, definite: false, reason: "A exchange não confirmou a ordem enviada." };
+}
+
 async function postOffersOnce(config, token, payload, executionFrame = null, dispatchWindow = null) {
   const url = endpointUrl(config, "/offers");
   if (config.ticklay) {
+    const offers = payload?.offers || [];
+    if (!offers.length) {
+      throw new ApiError("Nenhuma ordem Ticklay foi montada para o POST.", 0, true);
+    }
     const submitted = [];
-    for (const [index, offer] of (payload?.offers || []).entries()) {
+    for (const [index, offer] of offers.entries()) {
       const intent = crypto.randomUUID?.()
         || `${textId(payload?.["customer-ref"] || payload?.customerRef || "surebet")}-${index}-${Date.now()}`;
-      // POST same-origin no frame Ticklay: o SW não carrega CSRF/sessão da página.
+      // Mesmo POST do envio do site: uma ordem por vez, same-origin, com a sessão da página.
+      // Só conta como enviada se a exchange confirmar submitted ou matched.
       const result = await pageRequest(url, {
         method: "POST",
         body: JSON.stringify(offer),
@@ -3057,12 +3095,11 @@ async function postOffersOnce(config, token, payload, executionFrame = null, dis
         executionFrame,
         dispatchWindow
       });
-      const responseOffers = Array.isArray(result.body?.offers)
-        ? result.body.offers
-        : Array.isArray(result.body?.intent?.offerIds)
-          ? result.body.intent.offerIds.map((id) => ({ id }))
-          : result.body?.offerId || result.body?.id ? [{ id: result.body.offerId || result.body.id }] : [];
-      submitted.push(...responseOffers.map((created) => ({ ...offer, ...created })));
+      const placement = ticklayPlacementFromResponse(offer, result.body);
+      if (!placement.ok) {
+        throw new ApiError(placement.reason, placement.definite ? 422 : 0, placement.definite);
+      }
+      submitted.push(...placement.offers);
     }
     return { status: 200, body: { offers: submitted } };
   }
@@ -4008,7 +4045,7 @@ function calculateOrder(quote, balance, phase, settings, entrySequence = 1) {
 
   const requestedBudget = Math.floor(Number(balance) * Number(settings.preliveBankPct)) / 100;
   if (!(requestedBudget >= legs.length * MIN_STAKE)) {
-    return { ok: false, reason: `banca calculada abaixo de R$ ${money(legs.length * MIN_STAKE)}` };
+    return { ok: false, reason: `banca calculada abaixo de USD ${money(legs.length * MIN_STAKE)}` };
   }
 
   const fallbackKeys = ["home", "draw", "away"];
@@ -4100,7 +4137,7 @@ function calculateOrder(quote, balance, phase, settings, entrySequence = 1) {
   };
 }
 
-function parseBrlToken(token) {
+function parseUsdToken(token) {
   const value = String(token || "");
   const lastComma = value.lastIndexOf(",");
   const lastDot = value.lastIndexOf(".");
@@ -4114,12 +4151,8 @@ function parseBrlToken(token) {
 
 function parseMatchbookBalanceText(raw) {
   const text = String(raw || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
-  if (!/(?:R\$|\$|USD)/i.test(text)) return null;
+  if (!/(?:\$|USD)/i.test(text)) return null;
   const patterns = [
-    /R\$\s*(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})(?!\d)/i,
-    /R\$\s*(\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2})(?!\d)/i,
-    /(?:^|[^A-Za-z0-9])(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})(?!\d)\s*R\$/i,
-    /(?:^|[^A-Za-z0-9])(\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2})(?!\d)\s*R\$/i,
     /(?:\$|USD)\s*(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})(?![\d.,])/i,
     /(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})\s*(?:\$|USD)(?![\d.,])/i,
     /(?:\$|USD)\s*(\d{1,3}(?:,\d{3})*\.\d{2}|\d+\.\d{2})/i,
@@ -4128,7 +4161,7 @@ function parseMatchbookBalanceText(raw) {
   for (const pattern of patterns) {
     const match = text.match(pattern);
     if (!match) continue;
-    const amount = parseBrlToken(match[1]);
+    const amount = parseUsdToken(match[1]);
     if (amount !== null) return amount;
   }
   return null;
@@ -4141,14 +4174,10 @@ async function readMatchbookHeaderBalance(tabId) {
       target: { tabId },
       world: "MAIN",
       func: () => {
-        const parseBrl = (raw) => {
+        const parseUsd = (raw) => {
           const text = String(raw || "").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
-          if (!/(?:R\$|\$|USD)/i.test(text)) return null;
+          if (!/(?:\$|USD)/i.test(text)) return null;
           const patterns = [
-            /R\$\s*(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})(?!\d)/i,
-            /R\$\s*(\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2})(?!\d)/i,
-            /(?:^|[^A-Za-z0-9])(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})(?!\d)\s*R\$/i,
-            /(?:^|[^A-Za-z0-9])(\d{1,3}(?:,\d{3})+\.\d{2}|\d+\.\d{2})(?!\d)\s*R\$/i,
             /(?:\$|USD)\s*(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})(?![\d.,])/i,
             /(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})\s*(?:\$|USD)(?![\d.,])/i,
             /(?:\$|USD)\s*(\d{1,3}(?:,\d{3})*\.\d{2}|\d+\.\d{2})/i,
@@ -4169,7 +4198,7 @@ async function readMatchbookHeaderBalance(tabId) {
           }
           return null;
         };
-        const moneyPattern = /(?:R\$|\$|USD)\s*[\d.,]+|[\d.,]+\s*(?:R\$|\$|USD)/i;
+        const moneyPattern = /(?:\$|USD)\s*[\d.,]+|[\d.,]+\s*(?:\$|USD)/i;
         const candidates = [];
         const parseFromRoot = (root) => {
           if (!root) return;
@@ -4177,7 +4206,7 @@ async function readMatchbookHeaderBalance(tabId) {
             if (element.closest?.("#surebet-ticklay-root-host, #surebet-matchbook-root-host, #surebet-matchbook-2-root-host")) continue;
             const text = String(element.textContent || "").replace(/\s+/g, " ").trim();
             if (text.length > 32 || !moneyPattern.test(text)) continue;
-            const balance = parseBrl(text);
+            const balance = parseUsd(text);
             if (!Number.isFinite(balance) || balance < 0 || balance > 5_000_000) continue;
             const rect = element.getBoundingClientRect();
             const style = getComputedStyle(element);
@@ -6713,8 +6742,8 @@ async function maybeAcceptMovedOdd(
   if (!mutations.length) {
     applyBatchEconomics(batch, economics);
     const result = economics.netProfit < 0
-      ? `prejuízo projetado nesta atualização R$ ${money(-economics.netProfit)}`
-      : `resultado líquido projetado R$ ${money(economics.netProfit)}`;
+      ? `prejuízo projetado nesta atualização USD ${money(-economics.netProfit)}`
+      : `resultado líquido projetado USD ${money(economics.netProfit)}`;
     const message = `Proteção ativa: ordens já estão na melhor odd executável · ${result} · aguardando casamento`;
     const changed = batch.state !== "force-waiting" || batch.lastAction !== message;
     batch.state = "force-waiting";
@@ -6880,8 +6909,8 @@ async function maybeAcceptMovedOdd(
     }
     batch.lastError = "";
     const result = economics.netProfit < 0
-      ? `prejuízo projetado nesta atualização R$ ${money(-economics.netProfit)}`
-      : `resultado líquido R$ ${money(economics.netProfit)}`;
+      ? `prejuízo projetado nesta atualização USD ${money(-economics.netProfit)}`
+      : `resultado líquido USD ${money(economics.netProfit)}`;
     const oddsLabel = updates.map((plan) => `${plan.currentOdds.toFixed(2)}→${plan.newOdds.toFixed(2)}`).join(" / ");
     const message = `Fechamento no minuto final enviado ${oddsLabel} · ${result} · aguardando confirmação`;
     batch.lastAction = message;
@@ -7821,6 +7850,7 @@ self.__SUREBET_TICKLAY_TEST__ = Object.freeze({
   findBatchCentSignature,
   buildEntryPayload,
   entryPayloadProof,
+  ticklayPlacementFromResponse,
   visibleL1Liquidity,
   classifyOffer,
   offerOdds,

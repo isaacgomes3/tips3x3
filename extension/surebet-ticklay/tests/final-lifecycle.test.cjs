@@ -1344,8 +1344,8 @@ test("fills entre o GET e a aplicação do PUT ampliam o alvo para o acumulado r
   const item = current.legs[2];
   const actualMatchedOdds = ((4 * 7.2) + (2 * 7) + (1 * 6.8)) / 7;
   Object.assign(item, {
-    // O PUT foi calculado quando havia R$ 4 casados e R$ 6 pendentes. A edição
-    // pretendia deixar apenas R$ 1 pendente, formando um alvo total de R$ 5.
+    // O PUT foi calculado quando havia USD 4 casados e USD 6 pendentes. A edição
+    // pretendia deixar apenas USD 1 pendente, formando um alvo total de USD 5.
     stake: 5,
     odds: ((4 * 7.2) + (1 * 6.8)) / 5,
     matchedStake: 4,
@@ -1383,8 +1383,8 @@ test("fills entre o GET e a aplicação do PUT ampliam o alvo para o acumulado r
     odds: 6.8,
     stake: 1,
     remaining: 0,
-    // R$ 2 casaram na oferta antiga durante o atraso; depois o R$ 1 editado
-    // também casou. O campo cumulativo é a autoridade para os R$ 7 reais.
+    // USD 2 casaram na oferta antiga durante o atraso; depois o USD 1 editado
+    // também casou. O campo cumulativo é a autoridade para os USD 7.
     "stake-matched": 7,
     "avg-decimal-odds-matched": actualMatchedOdds
   };
@@ -1469,7 +1469,7 @@ test("fill antigo delta-only durante o PUT mantém o recibo até surgir acumulad
     odds: 6.8,
     stake: 5,
     remaining: 5,
-    // Nenhum valor casou no alvo novo (5 - 5 = 0). Este R$ 1 só pode ter
+    // Nenhum valor casou no alvo novo (5 - 5 = 0). Este USD 1 só pode ter
     // casado na oferta antiga durante a janela do PUT.
     "matched-bets": [{ stake: 1, "decimal-odds": 7 }]
   };
@@ -1526,8 +1526,8 @@ test("delta novo sem acumulado não prova que nenhum fill antigo ocorreu durante
     odds: 6.8,
     stake: 5,
     remaining: 4,
-    // O snapshot mostra somente R$ 1 novo @ 6,8. Ele não consegue revelar se
-    // outro R$ 1 já havia casado @ 7 antes da edição, portanto não é prova do
+    // O snapshot mostra somente USD 1 novo @ 6,8. Ele não consegue revelar se
+    // outro USD 1 já havia casado @ 7 antes da edição, portanto não é prova do
     // total acumulado.
     "matched-bets": [{ stake: 1, "decimal-odds": 6.8 }]
   };
@@ -1584,8 +1584,8 @@ test("stake cumulativa sem odd média não pode precificar delta parcial do PUT"
     stake: 5,
     remaining: 4,
     "stake-matched": 6,
-    // O acumulado cresceu R$ 2, mas este fragmento informa preço de apenas
-    // R$ 1. Atribuir os R$ 2 inteiros à odd atual produziria lucro incorreto.
+    // O acumulado cresceu USD 2, mas este fragmento informa preço de apenas
+    // USD 1. Atribuir os USD 2 inteiros à odd atual produziria lucro incorreto.
     "matched-bets": [{ stake: 1, "decimal-odds": 6.8 }]
   };
   const states = worker.pendingLegStates(current, [missingAverage]);
