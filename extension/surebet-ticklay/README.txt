@@ -1,4 +1,4 @@
-SUREBET TICKLAY — EXTENSÃO v2.0.16
+SUREBET TICKLAY — EXTENSÃO v2.0.17
 
 Adaptação para https://ticklay.com. Catálogo, cotação e liquidez vêm somente
 de https://exchange-api.ticklay.com/api. A extensão não lê eventos, books nem
@@ -86,24 +86,22 @@ Saldo:
 - depois de uma entrada e ao final do ciclo, busca novamente o saldo real;
 - reservas locais evitam gasto duplicado, mas não são exibidas como saldo.
 
-Descoberta e fila de leitura:
+Descoberta e triagem do catálogo:
 - pagina somente o catálogo de futebol com início entre T-2 e agora + 48 horas;
 - envia os filtros `after` e `before` no formato epoch em segundos exigido pela
   API Matchbook e não faz fallback para um catálogo sem limite de horário;
-- atualiza catálogo a cada 30 segundos e in-play a cada 12 segundos;
-- cada evento elegível recebe uma primeira amostra L1;
-- mercados classificados como rápidos são relidos somente na L1;
-- oportunidades e mercados a até um ponto percentual do ROI mínimo entram na
-  fila rápida, atualizada entre 100 e 250 ms;
-- mercados executáveis ainda distantes ficam na fila média de dois segundos;
-- mercados com uma perna rasa ficam na fila lenta de 12 segundos;
-- erros transitórios voltam em dois segundos;
+- a cada 2,5 segundos relê o catálogo paginado da exchange-api, que já traz a
+  L1 de Match Odds, e avalia todos os jogos elegíveis nesse L1;
+- só os jogos com ROI líquido estritamente acima de 0% e pelo menos USD 1,00
+  em cada L1 seguem para a leitura de detalhe por marketIds, no máximo 18 por
+  ciclo, ordenados pelo ROI;
+- catálogo com mais de 10 segundos não dispara leitura de detalhe;
+- in-play continua sendo atualizado a cada 12 segundos;
 - HTTP 429 espera o Retry-After quando a exchange informa, senão usa backoff;
 - enquanto houver 429, a leitura cai para 2 books simultâneos e o ciclo espera
   pelo menos 2 segundos; o ritmo normal volta quando o 429 para;
-- o painel mostra books falhos e http429 do ciclo, e o sucesso não apaga esse
-  diagnóstico;
-- vagas de justiça impedem que mercados novos ou lentos fiquem sem leitura.
+- o painel mostra books triados, falhos, http429, detalhe e confirmações do
+  ciclo, e o sucesso não apaga esse diagnóstico.
 
 Dimensionamento da entrada:
 - usa L1 na descoberta inicial, no preço, na stake, no payload e na proteção;
@@ -133,28 +131,37 @@ Dimensionamento da entrada:
 - não exige um valor fixo de USD 500 por cotação.
 
 Trecho crítico antes do POST:
-- registra a hora em que cada resposta de book realmente terminou;
-- saldo e confirmação do book são buscados em paralelo;
-- nunca reutiliza no cálculo o book usado na descoberta: cada tentativa relê
-  a L1;
+- o cálculo reutiliza a leitura de detalhe do ciclo enquanto ela tiver no
+  máximo 1,25 s; fora dessa janela, ou após cancelamento, relê o mercado;
+- saldo e confirmação do cálculo são buscados em paralelo;
 - mantém o mesmo tab/frame que adquiriu a trava compartilhada;
 - grava a intenção do lote antes da mutação monetária;
 - uma reserva comprovadamente abortada antes do POST devolve seu número e seus
   centavos; envio aceito ou de resultado incerto nunca é devolvido;
-- toda entrada, inclusive a primeira, faz uma nova leitura daquele mercado na
-  API pública imediatamente antes do POST; se a leitura do cálculo envelhecer
-  mais de 500 ms, aborta sem POST;
+- storage, trava, ofertas de lotes anteriores e o WAL rodam antes do GET final;
+- o caminho de envio é um GET novo do mercado exato, validação de odd e L1, e
+  o POST, sem outra leitura pesada no meio;
+- a idade do envio conta a partir do início desse GET; acima de 1,25 s aborta
+  sem POST;
 - a conferência final consulta o mercado exato com profundidade 1 na API
-  pública, sem bloquear PUT/DELETE de proteção e sem reler o site;
+  pública e não relê o site;
 - valida as mesmas odds e cobertura integral da stake em cada uma das três L1;
-- também confirma execução ligada, pré-live e posse da trava;
-- toda criação ou alteração de aposta exige uma leitura in-play bem-sucedida no
-  último gate; se o endpoint falhar, demorar e envelhecer o book ou marcar o
-  evento ao vivo, a mutação é abortada;
+- também confirma execução ligada, pré-live pelo evento fresco e posse da trava;
+- se o evento fresco estiver ao vivo ou fora da janela pré-live, a mutação é
+  abortada;
 - um lote pendente nas mesmas odds impede outro POST até a confirmação exata;
   uma combinação realmente nova de odds continua elegível.
 
 Confirmação e prevenção de duplicidade:
+- as três pernas saem em POSTs paralelos, cada uma com o próprio
+  x-ticklay-intent; o site aceita uma ordem por POST;
+- se todas forem recusadas de forma definitiva, o lote é descartado; se alguma
+  recusa for incerta, o lote fica em conferência;
+- se só parte das pernas for aceita e a recusa for definitiva, as ofertas
+  aceitas são canceladas na hora e o lote fica em exposure-needs-action; o que
+  já tiver casado segue para a proteção;
+- se a recusa parcial for incerta, as aceitas não são canceladas e o lote fica
+  em confirmation-unknown;
 - após o POST, inicia reconciliação em cerca de 200 ms e repete a cada 500 ms;
 - consulta ofertas até localizar os IDs exatos do lote;
 - cada POST inclui um customer-ref único para correlação quando a implantação da
@@ -191,10 +198,10 @@ Confirmação e prevenção de duplicidade:
 - relatórios pendentes ficam em outbox local e usam o mesmo identificador.
 
 Entradas consecutivas no mesmo mercado:
-- a extensão sempre refaz a leitura usada no cálculo; o book descoberto não é
-  reutilizado;
-- toda entrada, inclusive a primeira, faz uma releitura L1 final daquele
-  mercado na API pública imediatamente antes do POST;
+- o cálculo reutiliza a leitura de detalhe do ciclo só enquanto ela couber em
+  1,25 s; depois disso relê o mercado;
+- toda entrada, inclusive a primeira, faz um GET L1 final daquele mercado na
+  API pública imediatamente antes do POST;
 - havendo lote anterior no mesmo mercado, relê suas três ofertas originais por IDs
   exatos antes de permitir a nova entrada;
 - a mesma combinação de odds não é enviada enquanto qualquer lote anterior estiver

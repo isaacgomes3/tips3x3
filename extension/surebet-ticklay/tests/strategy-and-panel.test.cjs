@@ -112,7 +112,7 @@ test("manifesto identifica a extensão separada Surebet Ticklay", () => {
 
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.name, "Surebet Ticklay");
-  assert.equal(manifest.version, "2.0.16");
+  assert.equal(manifest.version, "2.0.17");
   assert.equal(manifest.action.default_title, "Surebet Ticklay");
   assert.equal(manifest.description, "Surebet Ticklay para Match Odds pré-live.");
   assert.doesNotMatch(manifest.description, /ROI|\d+% da L1/);
@@ -211,13 +211,14 @@ test("comissão da conta Matchbook aceita percentual e fração", () => {
 
 test("liquidez visível trunca em centavos e toda entrada relê o book antes do POST", () => {
   assert.equal(worker.visibleL1Liquidity(1.999), 1.99);
-  assert.equal(worker.entryRequiresFinalBookReread(1), true);
-  assert.equal(worker.entryRequiresFinalBookReread(2), true);
-  assert.equal(worker.entryRequiresFinalBookReread(99), true);
-  assert.equal(worker.entryRequiresFinalBookReread(0), true);
-  assert.equal(worker.entryRequiresFinalBookReread(undefined), true);
+  assert.equal(worker.ENTRY_DISPATCH_MAX_AGE_MS, 1_250);
+  assert.ok(worker.ENTRY_DISPATCH_MAX_AGE_MS >= 1_000 && worker.ENTRY_DISPATCH_MAX_AGE_MS <= 1_500);
+  assert.equal(worker.entryRequiresFinalBookReread, undefined);
   assert.equal(worker.usableL1, undefined);
   assert.equal(worker.usableL2, undefined);
+  const workerSource = source("worker.js");
+  assert.match(workerSource, /readFinalEntryBookOnce\(config, sharedOrderLock, candidate\.eventId, candidate\.kind, marketId\)/);
+  assert.match(workerSource, /dispatchAgeMs > ENTRY_DISPATCH_MAX_AGE_MS/);
 });
 
 test("saldo Ticklay aceita somente USD", async () => {
@@ -393,8 +394,7 @@ test("surebet L1 entra diretamente na fila rápida e continua sendo relida em de
     hotScanMinIntervalMs: 100,
     hotScanMaxIntervalMs: 250,
     mediumLiquidityScanIntervalMs: 2_000,
-    slowLiquidityScanIntervalMs: 12_000,
-    slowBookBatchSize: 6
+    slowLiquidityScanIntervalMs: 12_000
   };
   const item = {
     event: { id: "event-l1", name: "Casa x Fora" },
@@ -423,12 +423,13 @@ test("surebet L1 entra diretamente na fila rápida e continua sendo relida em de
   assert.equal(Object.hasOwn(discovery, "requiresL2Confirmation"), false);
   assert.equal(Object.hasOwn(discovery, "l2Eligible"), false);
 
-  const beforeDue = worker.planLiquidityQueueReads([item], config, state, 1_099);
-  assert.equal(beforeDue.selected.length, 0);
-  const due = worker.planLiquidityQueueReads([item], config, state, 1_100);
-  assert.deepEqual(due.fastItems, [item]);
+  assert.equal(worker.planLiquidityQueueReads, undefined);
+  assert.equal(worker.summarizeLiquidityQueue, undefined);
+  assert.equal(worker.nextLiquidityQueueDelay, undefined);
   assert.equal(worker.liquidityQueueConfirmationKeys, undefined);
   assert.equal(state.size, 1);
+  assert.match(workerSource, /triageCatalogBooks\(/);
+  assert.match(workerSource, /triage\.candidates/);
   assert.match(workerSource, /opportunity\.liquidityQueueItem = item\.sourceItem/);
   assert.match(workerSource, /candidate\.liquidityQueueItem \|\|/);
 });
@@ -701,9 +702,11 @@ test("POST Ticklay só conta a ordem quando a exchange confirma o envio", () => 
     workerSource.indexOf("async function updateOfferOnce")
   );
   assert.match(post, /method:\s*"POST"/);
-  assert.match(post, /pageRequest\(url/);
+  assert.match(post, /request\(url/);
+  assert.match(post, /Promise\.allSettled/);
   assert.match(post, /ticklayPlacementFromResponse\(offer, result\.body\)/);
   assert.match(post, /endpointUrl\(config, "\/offers"\)/);
+  assert.match(post, /x-ticklay-intent/);
   assert.match(source("config.js"), /https:\/\/ticklay\.com\/api\/ticklay/);
   assert.doesNotMatch(post, /betslip|boletim|input\.value/);
 });
@@ -890,18 +893,22 @@ test("somente sequência relê o book final e toda reserva valida seu número an
     workerSource.indexOf("async function patchPersistedBatch")
   );
 
-  const rereadDecisionAt = scanSource.indexOf("entryRequiresFinalBookReread(batch.batchSequence)");
-  const finalBookAt = scanSource.indexOf("? await readFinalEntryBookOnce", rereadDecisionAt);
   const gateAt = scanSource.indexOf("await readEntryBatchGate");
   const walAt = scanSource.indexOf("const dispatching = await patchPersistedBatch");
+  const dispatchStartedAt = scanSource.indexOf("const dispatchStartedAt = Date.now()");
+  const finalBookAt = scanSource.indexOf("readFinalEntryBookOnce(config, sharedOrderLock", dispatchStartedAt);
+  const validateAt = scanSource.indexOf("validateFinalEntryBook(", finalBookAt);
+  const ageAt = scanSource.indexOf("dispatchAgeMs > ENTRY_DISPATCH_MAX_AGE_MS", validateAt);
   const postAt = scanSource.indexOf("return postOffersOnce");
 
-  assert.ok(rereadDecisionAt >= 0);
-  assert.ok(finalBookAt > rereadDecisionAt);
-  assert.ok(gateAt > finalBookAt);
+  assert.ok(gateAt >= 0);
   assert.ok(walAt > gateAt);
-  assert.ok(postAt > walAt);
-  assert.match(scanSource, /Cada tentativa de entrada usa uma nova leitura no cálculo/);
+  assert.ok(dispatchStartedAt > walAt);
+  assert.ok(finalBookAt > dispatchStartedAt);
+  assert.ok(validateAt > finalBookAt);
+  assert.ok(ageAt > validateAt);
+  assert.ok(postAt > ageAt);
+  assert.match(scanSource, /O cálculo usa a leitura de detalhe deste ciclo enquanto ela couber na/);
   assert.doesNotMatch(scanSource, /pendingStateKeys|evaluateBookGuard/);
   assert.doesNotMatch(reserveSource, /bookGuards|evaluateBookGuard/);
   assert.match(reserveSource, /batchCentSequences/);
@@ -1067,32 +1074,29 @@ test("extração agrupa duplicatas da L1 e descarta níveis inferiores", () => {
 
 test("GET final da API pública não bloqueia proteção e ainda precede WAL e o único POST", () => {
   const workerSource = source("worker.js");
-  const rereadDecision = workerSource.indexOf("const requiresFinalBookReread = entryRequiresFinalBookReread");
-  const finalGet = workerSource.indexOf("? await readFinalEntryBookOnce", rereadDecision);
-  const mutationQueue = workerSource.indexOf("placed = await withExchangeMutationLock", finalGet);
-  const wal = workerSource.indexOf('phase: "dispatching"', mutationQueue);
-  const finalLockCheck = workerSource.indexOf("const [postSettings, postLockHeld, postInplay]", wal);
-  const postInplay = workerSource.indexOf("postInplay", finalLockCheck);
-  const strictInplay = workerSource.indexOf("fetchInplayInfoStrict(config, session.token)", wal);
-  const post = workerSource.indexOf("return postOffersOnce(", wal);
-  const dispatch = workerSource.slice(rereadDecision, post + 320);
+  const mutationQueue = workerSource.indexOf("placed = await withExchangeMutationLock");
+  const gate = workerSource.indexOf("await readEntryBatchGate", mutationQueue);
+  const wal = workerSource.indexOf('phase: "dispatching"', gate);
+  const dispatchStarted = workerSource.indexOf("const dispatchStartedAt = Date.now()", wal);
+  const finalGet = workerSource.indexOf("readFinalEntryBookOnce(config, sharedOrderLock", dispatchStarted);
+  const validate = workerSource.indexOf("validateFinalEntryBook(", finalGet);
+  const ageCheck = workerSource.indexOf("dispatchAgeMs > ENTRY_DISPATCH_MAX_AGE_MS", validate);
+  const post = workerSource.indexOf("return postOffersOnce(", ageCheck);
+  const dispatch = workerSource.slice(mutationQueue, post + 320);
 
-  assert.ok(rereadDecision > 0);
-  assert.ok(finalGet > 0);
-  assert.ok(finalGet < mutationQueue);
-  assert.ok(mutationQueue < wal);
-  assert.ok(wal < finalLockCheck);
-  assert.ok(finalLockCheck < postInplay);
-  assert.ok(postInplay <= strictInplay);
-  assert.ok(strictInplay < post);
-  assert.match(dispatch, /entryRequiresFinalBookReread\(batch\.batchSequence\)/);
-  assert.match(dispatch, /event:\s*fresh\.event/);
-  assert.match(dispatch, /quote:\s*freshQuote/);
+  assert.ok(mutationQueue > 0);
+  assert.ok(gate > mutationQueue);
+  assert.ok(wal > gate);
+  assert.ok(dispatchStarted > wal);
+  assert.ok(finalGet > dispatchStarted);
+  assert.ok(validate > finalGet);
+  assert.ok(ageCheck > validate);
+  assert.ok(post > ageCheck);
   assert.match(dispatch, /validateFinalEntryBook/);
-  assert.match(dispatch, /QUOTE_REUSE_MAX_AGE_MS/);
+  assert.match(dispatch, /ENTRY_DISPATCH_MAX_AGE_MS/);
   assert.match(dispatch, /SHARED_ORDER_LOCK_TTL_MS - REQUEST_TIMEOUT_MS/);
-  assert.match(dispatch, /postInplay instanceof Map/);
-  assert.match(dispatch, /fetchInplayInfoStrict\(config, session\.token\)/);
+  assert.match(dispatch, /evaluatePreliveEligibility\(\s*dispatchBook\.event/);
+  assert.doesNotMatch(dispatch, /fetchInplayInfoStrict\(config, session\.token\)/);
   assert.match(dispatch, /notAfter:\s*postPrelive\.startAt\s*-\s*ENTRY_CUTOFF_LEAD_MS/);
   assert.equal((dispatch.match(/postOffersOnce/g) || []).length, 1);
 });

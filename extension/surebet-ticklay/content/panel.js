@@ -212,9 +212,11 @@
     const booksFailed = Number.isFinite(Number(status.booksFailed)) ? Number(status.booksFailed) : 0;
     const http429 = Number.isFinite(Number(status.http429)) ? Number(status.http429) : 0;
     const opportunities = Number.isFinite(Number(status.opportunities)) ? Number(status.opportunities) : 0;
+    const detailReads = Number.isFinite(Number(status.detailReads)) ? Number(status.detailReads) : 0;
+    const confirmed = Number.isFinite(Number(status.confirmed)) ? Number(status.confirmed) : 0;
     const quoteSource = String(status.quoteSource || "exchange-api");
     const metrics = status.lastScanAt
-      ? ` · eventos ${events} · pré ${prelive} · books ${books} · falhos ${booksFailed} · http429 ${http429} · fonte ${quoteSource} · op. ${opportunities}`
+      ? ` · eventos ${events} · pré ${prelive} · books ${books} · falhos ${booksFailed} · http429 ${http429} · fonte ${quoteSource} · op. ${opportunities} · detalhe ${detailReads} · conf. ${confirmed}`
       : "";
     const meta = `${Number(status.pending || 0)} pend. · ${Number(status.durationMs || 0)} ms${metrics}`;
     ui.status.innerHTML = `<span>${stateText}</span><span class="smb-status-meta">${escapeHtml(meta)} · ${escapeHtml(when)}</span>`;

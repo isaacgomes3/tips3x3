@@ -8,19 +8,21 @@ const ENTRY_EXECUTION_PRICE_DEPTH = 1;
 const ENTRY_CONFIRMATION_PRICE_DEPTH = 1;
 const PROTECTION_PRICE_DEPTH = 1;
 const MAX_BOOK_PRICE_DEPTH = 1;
-const CATALOG_REFRESH_INTERVAL_MS = 30_000;
+const CATALOG_TRIAGE_INTERVAL_MS = 2_500;
+const CATALOG_TRIAGE_MIN_GAP_MS = 500;
+const CATALOG_TRIAGE_MAX_AGE_MS = 10_000;
+const TRIAGE_MAX_DETAIL_READS = 18;
 const INPLAY_REFRESH_INTERVAL_MS = 12_000;
 const ACCOUNT_REFRESH_INTERVAL_MS = 30_000;
 const BALANCE_REFRESH_INTERVAL_MS = 1_500;
 const HEADER_BALANCE_MIN_INTERVAL_MS = 6_000;
 const QUOTE_REUSE_MAX_AGE_MS = 500;
+const ENTRY_DISPATCH_MAX_AGE_MS = 1_250;
 const SNAPSHOT_REUSE_MAX_AGE_MS = 2_000;
 const FAST_RECONCILE_INITIAL_DELAY_MS = 200;
 const FAST_RECONCILE_INTERVAL_MS = 500;
-const INITIAL_AUXILIARY_SLOTS = 3;
 const HOT_SCAN_MIN_INTERVAL_MS = 100;
 const HOT_SCAN_MAX_INTERVAL_MS = 250;
-const HOT_QUEUE_MAX_EVENTS = 18;
 const HOT_BOOK_CONCURRENCY = 6;
 const RATE_LIMIT_BOOK_CONCURRENCY = 2;
 const RATE_LIMIT_MIN_DELAY_MS = 2_000;
@@ -29,13 +31,9 @@ const GET_JSON_429_ATTEMPTS = 3;
 const GET_JSON_RETRY_MS = 250;
 const GET_JSON_429_BACKOFF_MS = 1_000;
 const GET_JSON_429_MAX_WAIT_MS = 30_000;
-const INITIAL_BOOK_BATCH_SIZE = 6;
-const INITIAL_SCAN_INTERVAL_MS = 1_000;
-const SLOW_BOOK_BATCH_SIZE = 6;
 const MEDIUM_LIQUIDITY_SCAN_INTERVAL_MS = 2_000;
 const SLOW_LIQUIDITY_SCAN_INTERVAL_MS = 12_000;
 const NEAR_SUREBET_GAP_PCT = 1;
-const BASE_SCAN_INTERVAL_MS = 5_000;
 const OFFER_EDIT_MIN_INTERVAL_MS = 750;
 const UNMATCHED_CANCEL_MIN_AGE_MS = 2_000;
 const REQUEST_TIMEOUT_MS = 12_000;
@@ -80,8 +78,7 @@ let inplayCache = { map: new Map(), refreshedAt: 0 };
 let accountCache = { value: null, refreshedAt: 0 };
 let balanceCache = { value: -1, refreshedAt: 0 };
 const liquidityQueueState = new Map();
-const liquidityQueueSchedules = new WeakMap();
-let nextContinuousDelayMs = BASE_SCAN_INTERVAL_MS;
+let nextContinuousDelayMs = CATALOG_TRIAGE_INTERVAL_MS;
 const keepalivePorts = new Set();
 let preferredJsonChannel = "";
 let settingsCache = { raw: { ...DEFAULTS }, at: 0 };
@@ -519,12 +516,6 @@ function batchSequenceFloor(state, batch) {
     highest = Math.max(highest, Math.floor(Number(record?.batchSequence || 0)));
   }
   return Math.max(highest, ids.size);
-}
-
-function entryRequiresFinalBookReread(_sequence) {
-  // Toda entrada, inclusive a primeira, confirma o mercado com uma nova
-  // leitura na API pública imediatamente antes do POST.
-  return true;
 }
 
 async function readNextBatchSequence(batch) {
@@ -1196,23 +1187,28 @@ async function scanAfterCurrent(config, trigger) {
   return scan(config, trigger);
 }
 
-async function discoverySnapshot(config, token, nowMs = Date.now()) {
-  const catalogInterval = Number(config.catalogRefreshIntervalMs) || CATALOG_REFRESH_INTERVAL_MS;
+async function discoverySnapshot(config, token, nowMs = Date.now(), deps = {}) {
+  const readCatalog = deps.listAllEvents || listAllEvents;
   const inplayInterval = Number(config.inplayRefreshIntervalMs) || INPLAY_REFRESH_INTERVAL_MS;
   const jobs = [];
 
-  if (!catalogCache.events.length || nowMs - catalogCache.refreshedAt >= catalogInterval) {
-    jobs.push(listAllEvents(config, token)
-      .then((catalog) => {
-        catalogCache = { ...catalog, refreshedAt: Date.now() };
-      })
-      .catch((error) => {
-        // Uma falha transitória de catálogo não deve congelar a leitura do
-        // book já descoberto. Mantém o último snapshot válido e tenta atualizar
-        // novamente no próximo ciclo; sem snapshot inicial, preserva o erro.
-        if (!catalogCache.events.length) throw error;
-      }));
-  }
+  // A lista paginada é a própria triagem: cada ciclo relê todas as páginas
+  // para que o L1 avaliado tenha a idade do ciclo, não a de 30 s atrás.
+  const catalogStartedAt = Date.now();
+  jobs.push(readCatalog(config, token)
+    .then((catalog) => {
+      catalogCache = { ...catalog, refreshedAt: catalogStartedAt, lastError: "", http429: 0 };
+    })
+    .catch((error) => {
+      // Uma falha transitória não apaga o último catálogo: ele segue servindo
+      // de janela pré-live, mas a triagem recusa L1 mais velho que o limite.
+      if (!catalogCache.events.length) throw error;
+      catalogCache = {
+        ...catalogCache,
+        lastError: errorMessage(error),
+        http429: Number(error?.status) === 429 ? 1 : 0
+      };
+    }));
   if (!inplayCache.refreshedAt || nowMs - inplayCache.refreshedAt >= inplayInterval) {
     jobs.push(fetchInplayInfo(config, token).then((map) => {
       inplayCache = { map, refreshedAt: Date.now() };
@@ -1265,6 +1261,50 @@ function classifyKnownEvents(events, inplay, nowMs = Date.now()) {
   // a prioridade é calculada pela perna limitante e pela proximidade de surebet.
   eligible.sort((left, right) => left.phase.leadMs - right.phase.leadMs);
   return { eligible };
+}
+
+// Avalia todos os jogos elegíveis com o L1 que a lista paginada já traz e
+// devolve só os que passam a mesma regra da entrada (ROI líquido > 0 e
+// 1 USD por perna) para a leitura de detalhe por marketIds.
+function triageCatalogBooks(
+  items,
+  settings,
+  balance,
+  catalogReadAt,
+  nowMs = Date.now(),
+  maxDetailReads = TRIAGE_MAX_DETAIL_READS
+) {
+  const catalogAgeMs = Number(catalogReadAt) > 0 ? Number(nowMs) - Number(catalogReadAt) : Infinity;
+  if (!(catalogAgeMs <= CATALOG_TRIAGE_MAX_AGE_MS)) {
+    return { books: 0, passed: 0, candidates: [], stale: true, catalogAgeMs };
+  }
+  let books = 0;
+  const passed = [];
+  for (const item of items || []) {
+    const quote = extractMarketQuote(item?.event, "match-odds");
+    if (!quote) continue;
+    books++;
+    const metrics = calculateLiquidityQueueMetrics(quote, settings, balance, NEAR_SUREBET_GAP_PCT, 1);
+    if (!metrics.isOpportunity) continue;
+    passed.push({
+      ...item,
+      marketIdHint: textId(quote.marketId) || item.marketIdHint,
+      triagePriority: Number(metrics.priority || 0),
+      triageNetRoi: Number(metrics.netRoi)
+    });
+  }
+  passed.sort((left, right) => right.triagePriority - left.triagePriority);
+  return {
+    books,
+    passed: passed.length,
+    candidates: passed.slice(0, Math.max(0, Number(maxDetailReads) || 0)),
+    stale: false,
+    catalogAgeMs
+  };
+}
+
+function nextTriageDelayMs(cycleDurationMs) {
+  return Math.max(CATALOG_TRIAGE_MIN_GAP_MS, CATALOG_TRIAGE_INTERVAL_MS - Math.max(0, Number(cycleDurationMs) || 0));
 }
 
 function liquidityQueueKey(item) {
@@ -1419,28 +1459,6 @@ function syncLiquidityQueueState(items, stateMap = liquidityQueueState, nowMs = 
   return stateMap;
 }
 
-function liquidityQueueSchedule(stateMap = liquidityQueueState) {
-  let schedule = liquidityQueueSchedules.get(stateMap);
-  if (!schedule) {
-    schedule = { nextInitialReadAt: 0 };
-    liquidityQueueSchedules.set(stateMap, schedule);
-  }
-  return schedule;
-}
-
-function summarizeLiquidityQueue(items, stateMap = liquidityQueueState, nowMs = Date.now()) {
-  syncLiquidityQueueState(items, stateMap, nowMs);
-  const states = (items || [])
-    .map((item) => stateMap.get(liquidityQueueKey(item)))
-    .filter(Boolean);
-  return {
-    fastCount: states.filter((state) => state.sampled && state.tier === "fast").length,
-    mediumCount: states.filter((state) => state.sampled && state.tier === "medium").length,
-    slowCount: states.filter((state) => state.sampled && state.tier === "slow").length,
-    initialCount: states.filter((state) => !state.sampled).length
-  };
-}
-
 function recordLiquidityQueueSample(
   item,
   quote,
@@ -1495,132 +1513,6 @@ function recordLiquidityQueueSample(
   };
   stateMap.set(key, next);
   return next;
-}
-
-function planLiquidityQueueReads(
-  items,
-  config = {},
-  stateMap = liquidityQueueState,
-  nowMs = Date.now()
-) {
-  syncLiquidityQueueState(items, stateMap, nowMs);
-  const rows = (items || []).map((item) => ({ item, state: stateMap.get(liquidityQueueKey(item)) }));
-  const initial = rows
-    .filter((row) => !row.state?.sampled)
-    .sort((left, right) => left.item.phase.leadMs - right.item.phase.leadMs);
-  const fast = rows.filter((row) => row.state?.sampled && row.state.tier === "fast");
-  const medium = rows.filter((row) => row.state?.sampled && row.state.tier === "medium");
-  const slow = rows.filter((row) => row.state?.sampled && row.state.tier === "slow");
-  const fastDue = fast
-    .filter((row) => Number(row.state.nextReadAt || 0) <= nowMs)
-    .sort((left, right) =>
-      Number(Boolean(right.state.isOpportunity)) - Number(Boolean(left.state.isOpportunity)) ||
-      Number(left.state.nextReadAt || 0) - Number(right.state.nextReadAt || 0) ||
-      Number(right.state.priority || 0) - Number(left.state.priority || 0)
-    );
-  const byOldestDue = (left, right) =>
-    Number(left.state.nextReadAt || 0) - Number(right.state.nextReadAt || 0) ||
-    Number(right.state.priority || 0) - Number(left.state.priority || 0);
-  const mediumDue = medium
-    .filter((row) => Number(row.state.nextReadAt || 0) <= nowMs)
-    .sort(byOldestDue);
-  const slowDue = slow
-    .filter((row) => Number(row.state.nextReadAt || 0) <= nowMs)
-    .sort(byOldestDue);
-
-  const fastLimit = Number(config.hotQueueMaxEvents) || HOT_QUEUE_MAX_EVENTS;
-  const initialLimit = Number(config.initialBookBatchSize) || INITIAL_BOOK_BATCH_SIZE;
-  const slowLimit = Number(config.slowBookBatchSize) || SLOW_BOOK_BATCH_SIZE;
-  const initialIntervalMs = Number(config.initialScanIntervalMs) || INITIAL_SCAN_INTERVAL_MS;
-  const fairnessSlots = Math.min(
-    fastLimit,
-    Number(config.fastQueueFairnessSlots) || 2
-  );
-  const priorityRows = fastDue.slice(0, Math.max(0, fastLimit - fairnessSlots));
-  const priorityKeys = new Set(priorityRows.map((row) => liquidityQueueKey(row.item)));
-  const fairnessRows = fastDue
-    .filter((row) => !priorityKeys.has(liquidityQueueKey(row.item)))
-    .sort((left, right) =>
-      Number(left.state.nextReadAt || 0) - Number(right.state.nextReadAt || 0) ||
-      Number(right.state.priority || 0) - Number(left.state.priority || 0)
-    )
-    .slice(0, fairnessSlots);
-  const fastItems = [...priorityRows, ...fairnessRows].map((row) => row.item);
-  const schedule = liquidityQueueSchedule(stateMap);
-  const initialItems = initial.length && Number(schedule.nextInitialReadAt || 0) <= nowMs
-    ? initial.slice(0, initialLimit).map((row) => row.item)
-    : [];
-  if (initialItems.length) schedule.nextInitialReadAt = nowMs + initialIntervalMs;
-  // Primeiro todos os eventos ganham ao menos uma amostra. Mesmo com backlog
-  // inicial, algumas vagas auxiliares continuam para medium/slow não morrerem.
-  const auxiliaryRows = [];
-  const auxiliaryBuckets = [mediumDue.slice(), slowDue.slice()];
-  while (auxiliaryBuckets.some((bucket) => bucket.length)) {
-    for (const bucket of auxiliaryBuckets) {
-      if (bucket.length) auxiliaryRows.push(bucket.shift());
-    }
-  }
-  const auxiliaryLimit = initialItems.length
-    ? Math.min(INITIAL_AUXILIARY_SLOTS, slowLimit)
-    : slowLimit;
-  const dueAuxiliary = auxiliaryRows.slice(0, auxiliaryLimit);
-  const mediumItems = dueAuxiliary
-    .filter((row) => row.state.tier === "medium")
-    .map((row) => row.item);
-  const slowItems = dueAuxiliary
-    .filter((row) => row.state.tier === "slow")
-    .map((row) => row.item);
-  const selected = [];
-  const selectedKeys = new Set();
-  for (const item of [...fastItems, ...initialItems, ...mediumItems, ...slowItems]) {
-    const key = liquidityQueueKey(item);
-    if (selectedKeys.has(key)) continue;
-    selectedKeys.add(key);
-    selected.push(item);
-  }
-
-  return {
-    selected,
-    fastItems,
-    initialItems,
-    mediumItems,
-    slowItems,
-    fastCount: fast.length,
-    mediumCount: medium.length,
-    slowCount: slow.length,
-    initialCount: initial.length,
-    dueFastCount: fastDue.length,
-    dueMediumCount: mediumDue.length,
-    dueSlowCount: slowDue.length
-  };
-}
-
-function nextLiquidityQueueDelay(items, config = {}, stateMap = liquidityQueueState, nowMs = Date.now()) {
-  syncLiquidityQueueState(items, stateMap, nowMs);
-  const states = (items || [])
-    .map((item) => stateMap.get(liquidityQueueKey(item)))
-    .filter(Boolean);
-  const minFastMs = Number(config.hotScanMinIntervalMs) || HOT_SCAN_MIN_INTERVAL_MS;
-  const maxFastMs = Number(config.hotScanMaxIntervalMs) || HOT_SCAN_MAX_INTERVAL_MS;
-  const fast = states.filter((state) => state.sampled && state.tier === "fast");
-  if (fast.length) {
-    const nextDueAt = Math.min(...fast.map((state) => Number(state.nextReadAt || nowMs)));
-    return Math.max(minFastMs, Math.min(maxFastMs, nextDueAt - nowMs));
-  }
-  if (states.some((state) => !state.sampled)) {
-    const initialIntervalMs = Number(config.initialScanIntervalMs) || INITIAL_SCAN_INTERVAL_MS;
-    const schedule = liquidityQueueSchedule(stateMap);
-    const nextDueAt = Number(schedule.nextInitialReadAt || nowMs);
-    return Math.max(100, Math.min(initialIntervalMs, nextDueAt - nowMs));
-  }
-  const baseMs = Number(config.scanIntervalMs) || BASE_SCAN_INTERVAL_MS;
-  const nonFast = states.filter((state) => state.sampled);
-  if (!nonFast.length) return baseMs;
-  const nextDueAt = Math.min(...nonFast.map((state) => Number(state.nextReadAt || nowMs)));
-  if (nextDueAt <= nowMs) {
-    return Math.min(baseMs, Number(config.initialScanIntervalMs) || INITIAL_SCAN_INTERVAL_MS);
-  }
-  return Math.max(100, Math.min(baseMs, nextDueAt - nowMs));
 }
 
 async function mapConcurrent(items, concurrency, mapper) {
@@ -1836,16 +1728,18 @@ async function scan(config, trigger) {
     const known = settings.prelive
       ? classifyKnownEvents(catalog.events, inplay, Date.now())
       : { eligible: [] };
-    const queuePlan = planLiquidityQueueReads(
+    syncLiquidityQueueState(known.eligible, liquidityQueueState, Date.now());
+    const triage = triageCatalogBooks(
       known.eligible,
-      config,
-      liquidityQueueState,
+      settings,
+      observedBalance,
+      catalog.refreshedAt,
       Date.now()
     );
     const bookReads = await readSelectedBooks(
       config,
       session.token,
-      queuePlan.selected,
+      triage.candidates,
       "match-odds"
     );
     const sizingLocal = await chrome.storage.local.get({
@@ -1933,21 +1827,32 @@ async function scan(config, trigger) {
       try {
       const lockAcquiredAt = Number(sharedOrderLock.acquiredAt || Date.now());
       const rereadLiquidity = shouldRereadLiquidityOnEntry(candidate.stateKey);
-      // Cada tentativa de entrada usa uma nova leitura no cálculo. O book da
-      // descoberta pode ter menos de 500 ms, mas não é reutilizado: isso evita
-      // que dois ciclos quentes calculem lotes a partir da mesma liquidez.
-      const quotePromise = getFreshMarketQuote(
-        config,
-        session.token,
-        candidate.eventId,
-        "match-odds",
-        null,
-        false,
-        candidate.quote.marketId,
-        ENTRY_CONFIRMATION_PRICE_DEPTH
-      ).then((value) => value ? { ...value, quoteReadAt: Date.now(), reused: false } : null)
-        .catch(() => null);
-      let [latestExternalBalance, fresh] = await Promise.all([
+      // O cálculo usa a leitura de detalhe deste ciclo enquanto ela couber na
+      // janela de envio; fora dela (ou após cancelamento), relê o mercado.
+      // A segurança não depende desta leitura: o GET final do envio exige a
+      // mesma odd L1 e liquidez para cada stake.
+      const discoveryReadAt = Number(candidate.quoteReadAt || 0);
+      const reuseDiscovery = !rereadLiquidity && discoveryReadAt > 0 &&
+        Date.now() - discoveryReadAt <= ENTRY_DISPATCH_MAX_AGE_MS;
+      const quotePromise = reuseDiscovery
+        ? Promise.resolve({
+            event: candidate.event,
+            quote: candidate.quote,
+            quoteReadAt: discoveryReadAt,
+            reused: true
+          })
+        : getFreshMarketQuote(
+            config,
+            session.token,
+            candidate.eventId,
+            "match-odds",
+            null,
+            false,
+            candidate.quote.marketId,
+            ENTRY_CONFIRMATION_PRICE_DEPTH
+          ).then((value) => value ? { ...value, quoteReadAt: Date.now(), reused: false } : null)
+            .catch(() => null);
+      const [latestExternalBalance, fresh] = await Promise.all([
         cachedBalance(config, session.token, true).catch(() => -1),
         quotePromise
       ]);
@@ -1960,21 +1865,7 @@ async function scan(config, trigger) {
         );
       }
 
-      let freshReadAt = Number(fresh?.quoteReadAt || 0);
-      if (fresh?.quote && (!(freshReadAt > 0) || Date.now() - freshReadAt > QUOTE_REUSE_MAX_AGE_MS)) {
-        fresh = await getFreshMarketQuote(
-          config,
-          session.token,
-          candidate.eventId,
-          "match-odds",
-          null,
-          false,
-          candidate.quote.marketId,
-          ENTRY_CONFIRMATION_PRICE_DEPTH
-        ).then((value) => value ? { ...value, quoteReadAt: Date.now(), reused: false } : null)
-          .catch(() => null);
-        freshReadAt = Number(fresh?.quoteReadAt || 0);
-      }
+      const freshReadAt = Number(fresh?.quoteReadAt || 0);
       const freshQuote = fresh?.quote;
       if (freshQuote && rereadLiquidity) consumeLiquidityReread(candidate.stateKey);
       if (!freshQuote) {
@@ -2119,51 +2010,28 @@ async function scan(config, trigger) {
 
       let placed;
       try {
-        // Toda entrada confirma o mercado com uma nova leitura na API pública
-        // imediatamente antes do POST. Esse GET não ocupa a fila de mutações,
-        // portanto a proteção de lotes expostos continua livre enquanto ele
-        // aguarda a rede. Cotação e liquidez não são relidas no site.
-        const requiresFinalBookReread = entryRequiresFinalBookReread(batch.batchSequence);
-        const dispatchBook = requiresFinalBookReread
-          ? await readFinalEntryBookOnce(
-              config,
-              sharedOrderLock,
-              candidate.eventId,
-              candidate.kind,
-              marketId
-            )
-          : {
-              event: fresh.event,
-              quote: freshQuote,
-              quoteReadAt: freshReadAt || Number(fresh.quoteReadAt || 0)
-            };
-        const dispatchBookValidation = validateFinalEntryBook(
-          dispatchBook.quote,
-          marketId,
-          batch.legs
-        );
-        if (!dispatchBookValidation.ok) {
-          throw new ApiError(`Validação da L1 recusou a entrada: ${dispatchBookValidation.reason}`, 0, true);
-        }
-
         placed = await withExchangeMutationLock(async () => {
-          // Proteções já enfileiradas têm prioridade. Se essa espera envelhecer
-          // o book, aborta sem POST e o próximo ciclo fará uma nova confirmação.
+          // Proteções já enfileiradas têm prioridade. Tudo que pode demorar
+          // (storage, trava, ofertas de lotes anteriores e WAL) roda antes do
+          // GET final; depois dele só há validação local e o POST.
           const [finalSettings, finalLockHeld] = await Promise.all([
             readSettings(true),
             sharedMatchbookOrderLockHeld(sharedOrderLock)
           ]);
+          const finalLockWindowOk = Date.now() - Number(sharedOrderLock.acquiredAt || 0) <
+            SHARED_ORDER_LOCK_TTL_MS - (2 * REQUEST_TIMEOUT_MS) - 1_000;
+          if (!finalSettings.enabled || !finalSettings.prelive || !finalLockHeld || !finalLockWindowOk) {
+            throw new ApiError(
+              !finalLockHeld || !finalLockWindowOk
+                ? "Trava compartilhada expirou antes da validação da L1"
+                : "Execução automática desligada antes da validação da L1",
+              0,
+              true
+            );
+          }
           let entryGate;
           try {
-            entryGate = await readEntryBatchGate(
-              config,
-              session.token,
-              {
-                ...batch,
-                bookFingerprint: quoteBookFingerprint(dispatchBook.quote),
-                bookVersion: quoteBookVersion(dispatchBook.quote)
-              }
-            );
+            entryGate = await readEntryBatchGate(config, session.token, batch);
           } catch (error) {
             throw new ApiError(
               `Não foi possível reler as ordens anteriores antes do POST: ${errorMessage(error)}`,
@@ -2174,41 +2042,11 @@ async function scan(config, trigger) {
           if (!entryGate.ok) {
             throw new ApiError(`Novo lote bloqueado: ${entryGate.reason}`, 0, true);
           }
-          const finalLockWindowOk = Date.now() - Number(sharedOrderLock.acquiredAt || 0) <
-            SHARED_ORDER_LOCK_TTL_MS - REQUEST_TIMEOUT_MS - 1_000;
-          const finalQuoteFresh = Number(dispatchBook.quoteReadAt || 0) > 0 &&
-            Date.now() - Number(dispatchBook.quoteReadAt) <= QUOTE_REUSE_MAX_AGE_MS;
-          const finalPrelive = evaluatePreliveEligibility(
-            dispatchBook.event,
-            inplay.get(candidate.eventId),
-            Date.now()
-          );
-          if (
-            !finalSettings.enabled || !finalSettings.prelive || !finalLockHeld ||
-            !finalLockWindowOk || !finalQuoteFresh || !finalPrelive.ok
-          ) {
-            throw new ApiError(
-              !finalLockHeld || !finalLockWindowOk
-                ? "Trava compartilhada expirou após a validação da L1"
-                : !finalQuoteFresh
-                  ? "Leitura da L1 envelheceu enquanto a proteção tinha prioridade"
-                : !finalPrelive.ok
-                  ? finalPrelive.reason
-                  : "Execução automática desligada após a validação da L1",
-              0,
-              true
-            );
-          }
 
           const dispatching = await patchPersistedBatch(
             batchId,
             (current) => ({
               ...current,
-              bookFingerprint: quoteBookFingerprint(dispatchBook.quote),
-              bookVersion: quoteBookVersion(dispatchBook.quote),
-              quoteReadAt: dispatchBook.quoteReadAt,
-              eventStartAt: finalPrelive.startAt,
-              postStartedAt: Date.now(),
               mutation: { ...current.mutation, phase: "dispatching", sentAt: Date.now() }
             }),
             batch.revision
@@ -2217,34 +2055,47 @@ async function scan(config, trigger) {
           batch = dispatching.batch;
           batches[batchId] = batch;
 
-          // O WAL acima pode ter aguardado o storage. Revalida a trava e a
-          // idade do book no último ponto em que ainda é certo que nada saiu.
-          const [postSettings, postLockHeld, postInplay] = await Promise.all([
-            readSettings(true),
-            sharedMatchbookOrderLockHeld(sharedOrderLock),
-            fetchInplayInfoStrict(config, session.token).catch(() => null)
-          ]);
+          // Caminho crítico: GET do mercado exato → validação de odd/L1 → POST.
+          // A idade conta a partir do início do GET, não da resposta.
+          const dispatchStartedAt = Date.now();
+          let dispatchBook;
+          let postSettings;
+          let postLockHeld;
+          try {
+            [dispatchBook, postSettings, postLockHeld] = await Promise.all([
+              readFinalEntryBookOnce(config, sharedOrderLock, candidate.eventId, candidate.kind, marketId),
+              readSettings(true),
+              sharedMatchbookOrderLockHeld(sharedOrderLock)
+            ]);
+          } catch (error) {
+            // Nada saiu: qualquer falha antes do POST é definitiva.
+            throw new ApiError(`Verificação final da L1 falhou: ${errorMessage(error)}`, 0, true);
+          }
+          const dispatchBookValidation = validateFinalEntryBook(
+            dispatchBook.quote,
+            marketId,
+            batch.legs
+          );
+          if (!dispatchBookValidation.ok) {
+            throw new ApiError(`Validação da L1 recusou a entrada: ${dispatchBookValidation.reason}`, 0, true);
+          }
+          const postPrelive = evaluatePreliveEligibility(
+            dispatchBook.event,
+            inplay.get(textId(candidate.eventId)),
+            Date.now()
+          );
+          const dispatchAgeMs = Date.now() - dispatchStartedAt;
           const postLockWindowOk = Date.now() - Number(sharedOrderLock.acquiredAt || 0) <
             SHARED_ORDER_LOCK_TTL_MS - REQUEST_TIMEOUT_MS - 1_000;
-          const postQuoteFresh = Date.now() - Number(dispatchBook.quoteReadAt || 0) <= QUOTE_REUSE_MAX_AGE_MS;
-          const postPrelive = postInplay instanceof Map
-            ? evaluatePreliveEligibility(
-                dispatchBook.event,
-                postInplay.get(textId(candidate.eventId)) || inplay.get(textId(candidate.eventId)),
-                Date.now()
-              )
-            : { ok: false, reason: "Status in-play indisponível antes do POST" };
           if (
             !postSettings.enabled || !postSettings.prelive || !postLockHeld ||
-            !postLockWindowOk || !postQuoteFresh || !postPrelive.ok
+            !postLockWindowOk || dispatchAgeMs > ENTRY_DISPATCH_MAX_AGE_MS || !postPrelive.ok
           ) {
             throw new ApiError(
               !postLockHeld || !postLockWindowOk
                 ? "Trava compartilhada expirou antes do POST"
-                : !postQuoteFresh
-                  ? "Leitura da L1 expirou antes do POST"
-                : !(postInplay instanceof Map)
-                  ? "Status in-play indisponível antes do POST"
+                : dispatchAgeMs > ENTRY_DISPATCH_MAX_AGE_MS
+                  ? `Leitura da L1 expirou antes do POST (${dispatchAgeMs} ms)`
                   : !postPrelive.ok
                     ? postPrelive.reason
                     : "Execução automática desligada antes do POST",
@@ -2252,6 +2103,12 @@ async function scan(config, trigger) {
               true
             );
           }
+          batch.bookFingerprint = quoteBookFingerprint(dispatchBook.quote);
+          batch.bookVersion = quoteBookVersion(dispatchBook.quote);
+          batch.quoteReadAt = dispatchStartedAt;
+          batch.dispatchAgeMs = dispatchAgeMs;
+          batch.eventStartAt = postPrelive.startAt;
+          batch.postStartedAt = Date.now();
           return postOffersOnce(
             config,
             session.token,
@@ -2264,6 +2121,26 @@ async function scan(config, trigger) {
         if (error?.definite !== false) {
           delete batches[batchId];
           await removePersistedBatch(batchId, batch.revision);
+        } else if (error?.partialPlacement) {
+          const partial = applyPartialPlacement(batch, error.partialPlacement);
+          const tracked = await patchPersistedBatch(
+            batchId,
+            (current) => ({
+              ...current,
+              legs: batch.legs,
+              state: partial.state,
+              lastAction: partial.message,
+              lastError: partial.message,
+              mutation: { ...current.mutation, phase: partial.state, failedAt: Date.now() }
+            }),
+            batch.revision
+          );
+          if (tracked?.batch) {
+            batch = tracked.batch;
+            batches[batchId] = batch;
+            await upsertEntry(entryFromBatch(batch, partial.message));
+          }
+          void notify(`${config.appName} · lote parcial`, `${candidate.eventName} · ${partial.message}`, "sent");
         } else {
           const unknown = await patchPersistedBatch(
             batchId,
@@ -2340,20 +2217,18 @@ async function scan(config, trigger) {
     if (closingBalance >= 0) observedBalance = closingBalance;
     await chrome.storage.local.set({ surebetOpportunities: serializedOpportunities });
     const durationMs = Date.now() - startedAt;
-    const queueAfterRead = summarizeLiquidityQueue(
-      known.eligible,
-      liquidityQueueState,
-      Date.now()
-    );
     const pendingAfterCycle = (await chrome.storage.local.get({ surebetBatches: {} })).surebetBatches;
     const readStats = summarizeBookReads(bookReads);
-    noteCycleRateLimit(readStats.http429);
+    const cycle429 = readStats.http429 + Number(catalog.http429 || 0);
+    noteCycleRateLimit(cycle429);
     const message = settings.enabled
-      ? `${config.label} ativa · fila e confirmação somente L1`
+      ? `${config.label} ativa · triagem do catálogo e confirmação somente L1`
       : "Auto desligado · monitoramento sem notificações";
     await setStatus({
       message,
-      lastError: successScanLastError(readStats.http429),
+      lastError: catalog.lastError
+        ? `Catálogo não atualizou: ${catalog.lastError}`
+        : successScanLastError(cycle429),
       lastRejection,
       lastScanAt: Date.now(),
       trigger,
@@ -2361,24 +2236,17 @@ async function scan(config, trigger) {
       events: catalog.events.length,
       pages: catalog.pages,
       catalogAgeMs: Date.now() - catalog.refreshedAt,
-      hotEvents: queueAfterRead.fastCount,
-      hotEventsRead: queuePlan.fastItems.length,
-      coldEventsRead: queuePlan.initialItems.length + queuePlan.mediumItems.length + queuePlan.slowItems.length,
+      catalogStale: triage.stale,
       preliveEvents: known.eligible.length,
-      booksRead: bookReads.length,
+      booksRead: triage.books,
+      triagePassed: triage.passed,
+      detailReads: bookReads.length,
       booksFailed: readStats.booksFailed,
-      http429: readStats.http429,
+      http429: cycle429,
       quoteSource: "exchange-api",
-      liquidityFastEvents: queueAfterRead.fastCount,
-      liquidityFastRead: queuePlan.fastItems.length,
-      liquidityMediumEvents: queueAfterRead.mediumCount,
-      liquidityMediumRead: queuePlan.mediumItems.length,
-      liquiditySlowEvents: queueAfterRead.slowCount,
-      liquiditySlowRead: queuePlan.slowItems.length,
-      liquidityInitialPending: queueAfterRead.initialCount,
-      liquidityInitialRead: queuePlan.initialItems.length,
       markets,
-      opportunities: opportunities.length,
+      opportunities: triage.passed,
+      confirmed: opportunities.length,
       placed: placedCount,
       pending: countPendingOriginalBatches(pendingAfterCycle),
       balance: observedBalance,
@@ -2386,12 +2254,7 @@ async function scan(config, trigger) {
       balanceReadAt: observedBalance >= 0 ? Date.now() : 0,
       scanning: false
     });
-    nextContinuousDelayMs = rateLimitedScanDelay(nextLiquidityQueueDelay(
-      known.eligible,
-      config,
-      liquidityQueueState,
-      Date.now()
-    ));
+    nextContinuousDelayMs = rateLimitedScanDelay(nextTriageDelayMs(Date.now() - startedAt));
     cycleSucceeded = true;
     return { events: catalog.events.length, markets, opportunities: opportunities.length, placedCount };
   } catch (error) {
@@ -3204,20 +3067,95 @@ function ticklayPlacementFromResponse(offer, body) {
   return { ok: false, definite: false, reason: "A exchange não confirmou a ordem enviada." };
 }
 
-async function postOffersOnce(config, token, payload, executionFrame = null, dispatchWindow = null) {
+async function resolveTicklayParallelPlacement(config, token, settled, cancel = deleteOffersOnce) {
+  const accepted = [];
+  const rejected = [];
+  settled.forEach((outcome, index) => {
+    if (outcome.status === "fulfilled") {
+      accepted.push(...(outcome.value || []));
+    } else {
+      const reason = outcome.reason;
+      rejected.push({
+        index,
+        definite: reason?.definite === true,
+        status: Number(reason?.status || 0),
+        reason: errorMessage(reason)
+      });
+    }
+  });
+  if (!rejected.length) return { status: 200, body: { offers: accepted } };
+
+  const summary = rejected.map((item) => `perna ${item.index + 1}: ${item.reason}`).join(" · ");
+  const allDefinite = rejected.every((item) => item.definite);
+  if (!accepted.length) {
+    // Nenhuma perna confirmada. Só é seguro descartar o lote quando todas as
+    // recusas são definitivas; qualquer dúvida mantém o lote em conferência.
+    const error = new ApiError(
+      allDefinite ? summary : `Envio sem confirmação: ${summary}`,
+      allDefinite ? (rejected[0].status || 422) : 0,
+      allDefinite
+    );
+    error.rejectedLegs = rejected;
+    throw error;
+  }
+
+  // Lote parcial: há exposição real. Com recusa definitiva o surebet não se
+  // completa, então as pernas aceitas são canceladas na hora (o que já casou
+  // fica para a proteção). Recusa incerta não cancela: a perna pode existir.
+  const partial = { offers: accepted, rejected, cancelAttempted: false, cancelOk: false, cancelError: "" };
+  if (allDefinite) {
+    partial.cancelAttempted = true;
+    try {
+      await cancel(config, token, accepted.map((offer) => offer.id));
+      partial.cancelOk = true;
+    } catch (error) {
+      partial.cancelError = errorMessage(error);
+    }
+  }
+  const error = new ApiError(`Lote parcial: ${accepted.length} aceita(s) · ${summary}`, 0, false);
+  error.partialPlacement = partial;
+  throw error;
+}
+
+function applyPartialPlacement(batch, partial) {
+  const offers = Array.isArray(partial?.offers) ? partial.offers : [];
+  attachCreatedOfferIds(batch.legs, { offers });
+  const rejected = Array.isArray(partial?.rejected) ? partial.rejected : [];
+  for (const item of rejected) {
+    const leg = batch.legs?.[item.index];
+    if (!leg || leg.offerId) continue;
+    leg.entryRejected = item.definite === true;
+    leg.entryRejectReason = item.reason;
+  }
+  const anyDefinite = rejected.some((item) => item.definite === true);
+  const cancelNote = partial?.cancelAttempted
+    ? partial.cancelOk
+      ? "aceitas canceladas"
+      : `cancelamento falhou: ${partial.cancelError || "sem resposta"}`
+    : "aceitas mantidas em conferência";
+  const message = `Lote parcial (${offers.length}/${batch.legs?.length || 0} aceitas; ${cancelNote}). Confira as ordens antes de nova entrada.`;
+  return {
+    state: anyDefinite ? "exposure-needs-action" : "confirmation-unknown",
+    message
+  };
+}
+
+async function postOffersOnce(config, token, payload, executionFrame = null, dispatchWindow = null, deps = {}) {
   const url = endpointUrl(config, "/offers");
   if (config.ticklay) {
     const offers = payload?.offers || [];
     if (!offers.length) {
       throw new ApiError("Nenhuma ordem Ticklay foi montada para o POST.", 0, true);
     }
-    const submitted = [];
-    for (const [index, offer] of offers.entries()) {
+    const request = deps.pageRequest || pageRequest;
+    const cancel = deps.deleteOffersOnce || deleteOffersOnce;
+    const settled = await Promise.allSettled(offers.map(async (offer, index) => {
       const intent = crypto.randomUUID?.()
         || `${textId(payload?.["customer-ref"] || payload?.customerRef || "surebet")}-${index}-${Date.now()}`;
-      // Mesmo POST do envio do site: uma ordem por vez, same-origin, com a sessão da página.
-      // Só conta como enviada se a exchange confirmar submitted ou matched.
-      const result = await pageRequest(url, {
+      // O site aceita uma ordem por POST (same-origin, sessão da página). As
+      // pernas saem juntas para não dar tempo de a L1 andar entre elas; cada
+      // uma só conta como enviada se a exchange confirmar submitted/matched.
+      const result = await request(url, {
         method: "POST",
         body: JSON.stringify(offer),
         headers: { "x-ticklay-intent": intent, "x-ticklay-source": "surebet-ticklay" },
@@ -3228,9 +3166,9 @@ async function postOffersOnce(config, token, payload, executionFrame = null, dis
       if (!placement.ok) {
         throw new ApiError(placement.reason, placement.definite ? 422 : 0, placement.definite);
       }
-      submitted.push(...placement.offers);
-    }
-    return { status: 200, body: { offers: submitted } };
+      return placement.offers;
+    }));
+    return resolveTicklayParallelPlacement(config, token, settled, cancel);
   }
   return directRequest(url, token, {
     method: "POST",
@@ -3551,7 +3489,7 @@ function inplayMapFromBody(body) {
 async function fetchInplayInfoStrict(config, token) {
   if (config.ticklay) {
     // O jumper Matchbook não existe no Ticklay (responde []). Usar o próprio
-    // evento (inRunningFlag/timeline) evita gastar a janela de 500 ms da L1.
+    // evento (inRunningFlag/timeline) evita gastar a janela de 1,25 s da L1.
     return new Map();
   }
   const body = await getJson(config, token, `${config.site}/client/api/jumper/feedSports/inplay-info`);
@@ -8017,10 +7955,18 @@ self.__SUREBET_TICKLAY_TEST__ = Object.freeze({
   catalogPageEntirelyAfterHorizon,
   quoteFreshEnough,
   syncLiquidityQueueState,
-  summarizeLiquidityQueue,
+  triageCatalogBooks,
+  nextTriageDelayMs,
+  discoverySnapshot,
   recordLiquidityQueueSample,
-  planLiquidityQueueReads,
-  nextLiquidityQueueDelay,
+  resolveTicklayParallelPlacement,
+  applyPartialPlacement,
+  postOffersOnce,
+  ENTRY_DISPATCH_MAX_AGE_MS,
+  CATALOG_TRIAGE_INTERVAL_MS,
+  CATALOG_TRIAGE_MIN_GAP_MS,
+  CATALOG_TRIAGE_MAX_AGE_MS,
+  TRIAGE_MAX_DETAIL_READS,
   transientBookReadError,
   parseRetryAfterMs,
   retryWaitMsForError,
@@ -8056,7 +8002,6 @@ self.__SUREBET_TICKLAY_TEST__ = Object.freeze({
   snapshotBatchRevisions,
   normalizeBatchCentSequences,
   batchSequenceFloor,
-  entryRequiresFinalBookReread,
   readNextBatchSequence,
   usedStakeCentsByRunner,
   batchCentSequenceSnapshot,

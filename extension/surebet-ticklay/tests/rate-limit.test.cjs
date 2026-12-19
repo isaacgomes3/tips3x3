@@ -180,9 +180,11 @@ test("status do ciclo conta books falhos e http429 e o sucesso não apaga o diag
 
   const workerSource = source("worker.js");
   const panel = source(path.join("content", "panel.js"));
-  assert.match(workerSource, /lastError: successScanLastError\(readStats\.http429\)/);
+  assert.match(workerSource, /successScanLastError\(cycle429\)/);
   assert.match(workerSource, /booksFailed: readStats\.booksFailed/);
-  assert.match(workerSource, /http429: readStats\.http429/);
+  assert.match(workerSource, /http429: cycle429/);
+  assert.match(workerSource, /noteCycleRateLimit\(cycle429\)/);
+  assert.match(workerSource, /rateLimitedScanDelay\(nextTriageDelayMs/);
   assert.match(panel, /falhos \$\{booksFailed\} · http429 \$\{http429\} · fonte \$\{quoteSource\}/);
   assert.match(workerSource, /quoteSource: "exchange-api"/);
   assert.match(workerSource, /function roiMeetsEntryFloor\(roi\) \{\s*return Number\(roi\) > 0;/);
