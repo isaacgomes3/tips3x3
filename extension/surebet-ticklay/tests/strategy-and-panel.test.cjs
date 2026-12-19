@@ -112,7 +112,7 @@ test("manifesto identifica a extensão separada Surebet Ticklay", () => {
 
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.name, "Surebet Ticklay");
-  assert.equal(manifest.version, "2.0.12");
+  assert.equal(manifest.version, "2.0.13");
   assert.equal(manifest.action.default_title, "Surebet Ticklay");
   assert.equal(manifest.description, "Surebet Ticklay para Match Odds pré-live.");
   assert.doesNotMatch(manifest.description, /ROI|\d+% da L1/);
@@ -1480,6 +1480,23 @@ test("painel mostra competição, data e contagem regressiva logo abaixo do even
   assert.ok(titleIndex >= 0, "o título do evento precisa continuar no cartão");
   assert.ok(eventMetaIndex > titleIndex, "os metadados precisam vir depois do título");
   assert.ok(resultMetaIndex > eventMetaIndex, "os metadados do evento precisam vir antes do resultado financeiro");
+});
+
+test("interruptor de entrada teste grava testMode no storage do worker", () => {
+  const panel = source(path.join("content", "panel.js"));
+  const bindStart = panel.indexOf("  function bindUi()");
+  const bindEnd = panel.indexOf("\n\n  function show()", bindStart);
+  assert.ok(bindStart >= 0 && bindEnd > bindStart, "bindUi precisa existir no painel");
+  const bind = panel.slice(bindStart, bindEnd);
+  assert.match(bind, /ui\.testMode\.addEventListener\("change", saveSettings\)/);
+  assert.match(panel, /testMode:\s*ui\.testMode\.checked/);
+  assert.match(panel, /type:\s*"SMB_SET_SETTINGS"/);
+
+  const workerSource = source("worker.js");
+  assert.match(workerSource, /chrome\.storage\.sync\.get\(DEFAULTS\)/);
+  assert.match(workerSource, /const testMode = raw\.testMode === true/);
+  assert.match(workerSource, /if \(settings\?\.testMode !== true\) return 0/);
+  assert.match(workerSource, /await chrome\.storage\.sync\.set\(patch\)/);
 });
 
 test("painel ignora resposta GET antiga que chega depois da resposta mais nova", () => {

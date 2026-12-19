@@ -412,6 +412,7 @@
       unlockAudio();
       saveSettings();
     });
+    ui.testMode.addEventListener("change", saveSettings);
     ui.wrap.addEventListener("pointerdown", unlockAudio);
     ui.min.addEventListener("click", () => ui.wrap.classList.add("collapsed"));
     ui.expand.addEventListener("click", () => ui.wrap.classList.remove("collapsed"));
