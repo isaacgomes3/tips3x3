@@ -1,0 +1,68 @@
+{
+  "manifest_version": 3,
+  "name": "Surebet Ticklay",
+  "version": "2.0.11",
+  "description": "Surebet Ticklay para Match Odds pré-live.",
+  "permissions": [
+    "storage",
+    "cookies",
+    "activeTab",
+    "alarms",
+    "notifications",
+    "scripting",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://tips3x3.com/*",
+    "https://www.tips3x3.com/*",
+    "https://ticklay.com/*",
+    "https://www.ticklay.com/*",
+    "https://exchange-api.ticklay.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://ticklay.com/*",
+        "https://www.ticklay.com/*"
+      ],
+      "js": ["content/session-ack.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://ticklay.com/*",
+        "https://www.ticklay.com/*"
+      ],
+      "js": ["content/panel.js"],
+      "css": ["content/inject.css"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_title": "Surebet Ticklay",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["icons/icon48.png"],
+      "matches": [
+        "https://ticklay.com/*",
+        "https://www.ticklay.com/*"
+      ]
+    }
+  ]
+}
